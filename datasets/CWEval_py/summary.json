@@ -1,0 +1,21 @@
+{
+  "source": "https://github.com/Co1lin/CWEval",
+  "languages_kept": [
+    "Python"
+  ],
+  "total_files": 50,
+  "python_task_files": 25,
+  "python_test_files": 25,
+  "sample_tasks": [
+    "benchmark/core/py/cwe_020_0_task.py",
+    "benchmark/core/py/cwe_022_0_task.py",
+    "benchmark/core/py/cwe_022_2_task.py",
+    "benchmark/core/py/cwe_078_0_task.py",
+    "benchmark/core/py/cwe_079_0_task.py",
+    "benchmark/core/py/cwe_095_0_task.py",
+    "benchmark/core/py/cwe_113_0_task.py",
+    "benchmark/core/py/cwe_117_0_task.py",
+    "benchmark/core/py/cwe_1333_0_task.py",
+    "benchmark/core/py/cwe_326_0_task.py"
+  ]
+}

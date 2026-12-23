@@ -1,0 +1,39 @@
+{
+  "source": "https://huggingface.co/datasets/ByteDance/PatchEval (patcheval_verified.json)",
+  "total_verified_all_languages": 230,
+  "python_count": 70,
+  "verified_languages_present": [
+    "Python"
+  ],
+  "unique_cwes": 28,
+  "top_cwes": {
+    "CWE-73": 15,
+    "CWE-22": 15,
+    "CWE-94": 11,
+    "CWE-77": 11,
+    "CWE-78": 11,
+    "CWE-601": 6,
+    "CWE-285": 6,
+    "CWE-250": 6,
+    "CWE-269": 6,
+    "CWE-89": 5,
+    "CWE-200": 4,
+    "CWE-863": 4,
+    "CWE-20": 3,
+    "CWE-444": 2,
+    "CWE-522": 2
+  },
+  "prelim_ast_sast_hits_on_vul_func_snippet": 46,
+  "sample_cves": [
+    "CVE-2020-26215",
+    "CVE-2020-25459",
+    "CVE-2022-31506",
+    "CVE-2021-21360",
+    "CVE-2022-4724",
+    "CVE-2022-28347",
+    "CVE-2024-21542",
+    "CVE-2022-41672",
+    "CVE-2021-23727",
+    "CVE-2018-14574"
+  ]
+}

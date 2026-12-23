@@ -1,0 +1,26 @@
+# macOS & Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Large binaries, model weights, archives & third-party PDFs
+*.tar
+*.tar.gz
+*.tar.zst
+*.zip
+*.safetensors
+*.bin
+*.pt
+models/
+checkpoints/
+paper/*.pdf
+patcheval_py_repos/

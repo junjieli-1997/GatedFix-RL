@@ -1,0 +1,11 @@
+# Core Iter 0 runs on Python 3.10+ standard library with zero mandatory dependencies.
+# Optional packages for full-scale training & Bandit augmentation:
+pytest>=8.0.0
+bandit>=1.7.9
+openai>=1.50.0
+datasets>=3.0.0
+# For Iter 2-3 LoRA RL (install on GPU node):
+# verl
+# vllm
+# peft
+# transformers
