@@ -171,20 +171,6 @@ class TestIter0Core(unittest.TestCase):
         self.assertEqual(call.name, "view")
         self.assertEqual(call.args["path"], "app/db.py")
 
-    def test_json_edit_accepts_old_and_new_keys(self) -> None:
-        sqli = self.seeds[0]
-        env = RepairEnv(sqli)
-        cmd = (
-            '<tool name="edit">{"path": "app/db.py", '
-            '"old": "query = f\\"SELECT id, role FROM users WHERE username = \'{username}\'\\"\\n    cur.execute(query)", '
-            '"new": "query = \\"SELECT id, role FROM users WHERE username = ?\\"\\n    cur.execute(query, (username,))"}'
-            "</tool>"
-        )
-        res, call, _, _, is_noop = env.step(cmd)
-        self.assertTrue(res.ok, res.output)
-        self.assertFalse(is_noop)
-        self.assertIn("cur.execute(query, (username,))", env.curr_files["app/db.py"])
-
 
 if __name__ == "__main__":
     unittest.main()

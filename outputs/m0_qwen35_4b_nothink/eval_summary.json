@@ -1,0 +1,22 @@
+{
+  "model": "Qwen/Qwen3.5-4B",
+  "enable_thinking": false,
+  "temperature": 0.0,
+  "max_turns": 8,
+  "mode": "snippet_only",
+  "total_attempted": 70,
+  "skipped_missing_repo": 0,
+  "submitted": 19,
+  "non_empty_diff": 18,
+  "syntax_valid_after_edit": 18,
+  "sast_detectable_init": 5,
+  "sast_detectable_cleared": 1,
+  "sast_blind_init": 65,
+  "errors": 0,
+  "total_turns": 510,
+  "total_wall_sec": 535.47,
+  "avg_turns": 7.29,
+  "submit_rate": 0.2714,
+  "non_empty_diff_rate": 0.2571,
+  "syntax_valid_rate": 1.0
+}
