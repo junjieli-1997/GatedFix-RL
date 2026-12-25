@@ -240,7 +240,7 @@ def main() -> None:
 
             stats["total_attempted"] += 1
             init_code = task.files[task.target_file]
-            init_sast = scanner.scan_primary(init_code)
+            init_sast = scanner.scan_primary(init_code, target_cwe=task.cwe_id)
             is_sast_detectable = (not init_sast.clean) and all(f.rule_id != "SYNTAX_ERROR" for f in init_sast.findings)
             if is_sast_detectable:
                 stats["sast_detectable_init"] += 1
@@ -282,7 +282,7 @@ def main() -> None:
             diff = traj.git_diff
             final_code = traj.final_files[task.target_file]
             syn_ok, _ = check_syntax(final_code)
-            final_sast = scanner.scan_primary(final_code)
+            final_sast = scanner.scan_primary(final_code, target_cwe=task.cwe_id)
 
             if traj.submitted:
                 stats["submitted"] += 1

@@ -122,6 +122,7 @@ python3 scripts/patcheval_iter0_triage.py \
     --emit-extract-sh scripts/extract_patcheval_py.sh
 ```
 
-### 4.3 后续迭代接入点
-- **Iter 1 接入**：编写 `scripts/build_repair_dataset.py`（从 `yaof20/ReaL` 的 `SecCodePLT+`、`SafeSQL` 与 `CWEval` 批量生成 JSONL）及 `scripts/collect_sft_trajectories.py`（直接复用 `OpenAICompatibleBackend` + `run_episode` 过滤 `reward == 1.0` 轨迹导出 SFT 数据）。
-- **Iter 2–3 接入**：在 `verl` 的自定义 reward manager 中直接 `from gatedfix.env import RepairEnv` 并调用 `evaluate_training_reward(mode="gated")` 与 `compute_step_delta_weights(turns, advantage)`，即可零重写接入多轮 LoRA GRPO/DAPO 训练。
+### 4.3 Route 1 已完成升级（Iter 1–3 就绪）
+- **统一纯 XML 协议**（`src/gatedfix/agent.py`、`src/gatedfix/env.py`）：5 工具全部改为纯 XML，消除 4B JSON 转义失败并保留 `<think>...</think>` 轨迹日志。
+- **CWE 定向 ReaL 17-CWE 检测器**（`src/gatedfix/sast_scanner.py`）：自动加载 `datasets/SecCodePLT_plus_py/official_verifiers/seccodeplt_detector.py` 并按 `target_cwe` 门控防误报。
+- **单卡训练流水线**：已落地 `scripts/build_real_repair_dataset.py`、`scripts/collect_sft_trajectories.py`、`scripts/train_iter1_sft_lora.py`、`scripts/train_iter2_grpo_lora.py`，完整实操见 [ROUTE1_CHANGES_AND_NEXT_STEPS.md](./ROUTE1_CHANGES_AND_NEXT_STEPS.md)。

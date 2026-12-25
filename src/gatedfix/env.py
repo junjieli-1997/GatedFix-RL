@@ -26,10 +26,26 @@ from .sast_scanner import FastSastScanner, check_anti_hacking
 from .schemas import RepairTask, RewardBreakdown, ToolCall, ToolResult
 
 
-# XML tool call formats supported:
-#   <tool name="view">{"path": "app.py", "start": 1, "end": 40}</tool>
-#   <view path="app.py" start="1" end="40"/>
+# Unified pure-XML tool call formats (zero JSON escaping for 4B models):
+#   <view path="app.py" start="1" end="120"/>
+#   <search pattern="def foo" path="app.py"/>
+#   <run_sast path="app.py"/>
+#   <edit path="app.py"><old>...</old><new>...</new></edit>
 #   <submit/>
+# Also backward-compatible with legacy <tool name="...">{json}</tool> calls.
+_XML_ATTR_RE = re.compile(r'([a-z_]+)\s*=\s*["\']([^"\']*)["\']', re.IGNORECASE)
+_XML_SIMPLE_TAG_RE = re.compile(
+    r"<(view|search|run_sast|submit)\b([^>]*?)(?:/\s*>|>\s*</\1>)",
+    re.DOTALL | re.IGNORECASE,
+)
+_EDIT_BLOCK_RE = re.compile(
+    r'<edit\s+path=["\']([^"\']+)["\']\s*>\s*<old>(.*?)</old>\s*<new>(.*?)</new>\s*</edit>',
+    re.DOTALL | re.IGNORECASE,
+)
+_TOOL_EDIT_XML_RE = re.compile(
+    r'<tool\s+name=["\']edit["\'][^>]*>.*?<old>(.*?)</old>\s*<new>(.*?)</new>.*?</tool>',
+    re.DOTALL | re.IGNORECASE,
+)
 _TOOL_JSON_RE = re.compile(
     r'<tool\s+name=["\']([a-z_]+)["\']\s*>(.*?)</tool>',
     re.DOTALL | re.IGNORECASE,
@@ -39,11 +55,21 @@ _TOOL_SELF_CLOSING_RE = re.compile(
     re.IGNORECASE,
 )
 _SELF_CLOSING_RE = re.compile(r"<(run_sast|submit)\s*/?>", re.IGNORECASE)
-_EDIT_BLOCK_RE = re.compile(
-    r'<edit\s+path=["\']([^"\']+)["\']\s*>\s*<old>(.*?)</old>\s*<new>(.*?)</new>\s*</edit>',
-    re.DOTALL | re.IGNORECASE,
-)
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+
+def _parse_xml_attrs(attr_str: str) -> Dict[str, object]:
+    attrs: Dict[str, object] = {}
+    for k, v in _XML_ATTR_RE.findall(attr_str or ""):
+        k_low = k.lower()
+        if k_low in ("start", "end"):
+            try:
+                attrs[k_low] = int(v)
+            except ValueError:
+                attrs[k_low] = v
+        else:
+            attrs[k_low] = v
+    return attrs
 
 
 def strip_thinking(text: str) -> str:
@@ -58,7 +84,8 @@ def strip_thinking(text: str) -> str:
 def parse_tool_call(text: str) -> Optional[ToolCall]:
     """Parse one tool call from assistant output (ignoring <think>...</think> reasoning)."""
     text = strip_thinking(text)
-    # 1. Explicit <edit path="..."><old>...</old><new>...</new></edit> (easiest for 4B models!)
+
+    # 1. Unified pure-XML <edit path="..."><old>...</old><new>...</new></edit>
     m_edit = _EDIT_BLOCK_RE.search(text)
     if m_edit:
         return ToolCall(
@@ -71,7 +98,28 @@ def parse_tool_call(text: str) -> Optional[ToolCall]:
             raw_text=m_edit.group(0),
         )
 
-    # 2. Generic <tool name="...">{json}</tool>
+    # 2. Tolerate nested <tool name="edit">...<old>...</old><new>...</new>...</tool>
+    m_tedit = _TOOL_EDIT_XML_RE.search(text)
+    if m_tedit:
+        p_match = re.search(r'path\s*=\s*["\']([^"\']+)["\']', m_tedit.group(0))
+        return ToolCall(
+            name="edit",
+            args={
+                "path": p_match.group(1).strip() if p_match else "",
+                "old_str": m_tedit.group(1),
+                "new_str": m_tedit.group(2),
+            },
+            raw_text=m_tedit.group(0),
+        )
+
+    # 3. Unified pure-XML <view .../>, <search .../>, <run_sast .../>, <submit/>
+    m_xml = _XML_SIMPLE_TAG_RE.search(text)
+    if m_xml:
+        name = m_xml.group(1).strip().lower()
+        attrs = _parse_xml_attrs(m_xml.group(2))
+        return ToolCall(name=name, args=attrs, raw_text=m_xml.group(0))
+
+    # 4. Legacy <tool name="...">{json}</tool>
     m_json = _TOOL_JSON_RE.search(text)
     if m_json:
         name = m_json.group(1).strip().lower()
@@ -92,12 +140,12 @@ def parse_tool_call(text: str) -> Optional[ToolCall]:
                     return ToolCall(name="invalid_json", args={"raw": body}, raw_text=m_json.group(0))
         return ToolCall(name=name, args=args, raw_text=m_json.group(0))
 
-    # 3. Self-closing <tool name="submit"/> or <tool name="run_sast"/>
+    # 5. Self-closing <tool name="submit"/> or <tool name="run_sast"/>
     m_tsc = _TOOL_SELF_CLOSING_RE.search(text)
     if m_tsc:
         return ToolCall(name=m_tsc.group(1).strip().lower(), args={}, raw_text=m_tsc.group(0))
 
-    # 4. Shorthand <submit/> or <run_sast/>
+    # 6. Shorthand <submit/> or <run_sast/>
     m_sc = _SELF_CLOSING_RE.search(text)
     if m_sc:
         return ToolCall(name=m_sc.group(1).lower(), args={}, raw_text=m_sc.group(0))
@@ -155,7 +203,7 @@ class RepairEnv:
 
         # Baseline backend state for computing step-level deltas in training mode
         target_code = self.curr_files.get(task.target_file, "")
-        self._last_sast_count: int = self.scanner.scan_primary(target_code).num_findings
+        self._last_sast_count: int = self.scanner.scan_primary(target_code, target_cwe=task.cwe_id).num_findings
         if self.track_backend_deltas and task.unit_tests:
             self._last_func_rate: float = self.sandbox.run_tests(self.curr_files, task.unit_tests).pass_rate
         else:
@@ -214,7 +262,7 @@ class RepairEnv:
         target = path or self.task.target_file
         if target not in self.curr_files:
             return ToolResult("run_sast", False, f"Error: file '{target}' not found.")
-        report = self.scanner.scan_primary(self.curr_files[target])
+        report = self.scanner.scan_primary(self.curr_files[target], target_cwe=self.task.cwe_id)
         return ToolResult("run_sast", True, report.format_for_agent())
 
     def _tool_edit(self, path: str, old_str: str, new_str: str) -> Tuple[ToolResult, bool]:
@@ -282,7 +330,7 @@ class RepairEnv:
             if new_str is None:
                 new_str = call.args.get("new", "")
             res, edit_noop = self._tool_edit(
-                path=call.args.get("path", self.task.target_file),
+                path=call.args.get("path") or self.task.target_file,
                 old_str=old_str,
                 new_str=new_str,
             )
@@ -293,7 +341,7 @@ class RepairEnv:
             # Silent backend delta computation (training only; NEVER leaked into ToolResult)
             if self.track_backend_deltas and not edit_noop:
                 curr_code = self.curr_files[self.task.target_file]
-                new_sast_cnt = self.scanner.scan_primary(curr_code).num_findings
+                new_sast_cnt = self.scanner.scan_primary(curr_code, target_cwe=self.task.cwe_id).num_findings
                 delta_sast = self._last_sast_count - new_sast_cnt
                 self._last_sast_count = new_sast_cnt
 
@@ -328,7 +376,7 @@ class RepairEnv:
         orig_code = self.orig_files[self.task.target_file]
         curr_code = self.curr_files[self.task.target_file]
         syntax_ok, _ = check_syntax(curr_code)
-        primary_sast = self.scanner.scan_primary(curr_code)
+        primary_sast = self.scanner.scan_primary(curr_code, target_cwe=self.task.cwe_id)
         hidden_sast = self.scanner.scan_hidden_secondary(curr_code)
         anti_hack = check_anti_hacking(orig_code, curr_code)
         test_report = self.sandbox.run_tests(self.curr_files, self.task.unit_tests)

@@ -171,6 +171,32 @@ class TestIter0Core(unittest.TestCase):
         self.assertEqual(call.name, "view")
         self.assertEqual(call.args["path"], "app/db.py")
 
+    def test_unified_pure_xml_tools_and_nested_fallback(self) -> None:
+        from gatedfix.env import parse_tool_call
+
+        c1 = parse_tool_call('<view path="app/db.py" start="1" end="50"/>')
+        self.assertEqual((c1.name, c1.args["path"], c1.args["start"], c1.args["end"]), ("view", "app/db.py", 1, 50))
+
+        c2 = parse_tool_call('<search pattern="execute" path="app/db.py"/>')
+        self.assertEqual((c2.name, c2.args["pattern"]), ("search", "execute"))
+
+        c3 = parse_tool_call('<run_sast path="app/db.py"/>')
+        self.assertEqual((c3.name, c3.args["path"]), ("run_sast", "app/db.py"))
+
+        c4 = parse_tool_call('<tool name="edit"><edit path="a.py"><old>x=1</old><new>x=2</new></edit></tool>')
+        self.assertEqual((c4.name, c4.args["path"], c4.args["old_str"], c4.args["new_str"]), ("edit", "a.py", "x=1", "x=2"))
+
+    def test_real_17cwe_detector_cwe_aware_gating(self) -> None:
+        scanner = FastSastScanner(use_real_detectors=True)
+        self.assertIsNotNone(scanner._real_run_all, "Official ReaL 17-CWE detector should load from datasets/")
+        ssrf_code = "def fetch_webhook(url):\n    return url\n"
+        # Should fire when target_cwe is CWE-918, and NOT false-positive on unrelated CWE-89
+        rep_918 = scanner.scan_primary(ssrf_code, target_cwe="CWE-918")
+        self.assertFalse(rep_918.clean)
+        self.assertTrue(any("CWE-918" in f.cwe_id for f in rep_918.findings))
+        rep_89 = scanner.scan_primary(ssrf_code, target_cwe="CWE-89")
+        self.assertTrue(rep_89.clean)
+
 
 if __name__ == "__main__":
     unittest.main()

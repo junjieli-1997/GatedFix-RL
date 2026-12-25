@@ -7,11 +7,47 @@ semgrep CLI cold-start overhead. Optionally augments with Bandit Python API if i
 from __future__ import annotations
 
 import ast
+import importlib.util
+import os
 import re
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .schemas import AntiHackReport, SastFinding, SastReport
+
+
+def _load_real_seccodeplt_detector() -> Optional[Callable[[str], List[Dict]]]:
+    """Lazily load ReaL's official 17-CWE pure-Python AST detector if present in datasets/."""
+    candidates = [
+        Path(__file__).resolve().parents[2]
+        / "datasets"
+        / "SecCodePLT_plus_py"
+        / "official_verifiers"
+        / "seccodeplt_detector.py",
+        Path(__file__).resolve().parents[3]
+        / "datasets"
+        / "SecCodePLT_plus_py"
+        / "official_verifiers"
+        / "seccodeplt_detector.py",
+    ]
+    for p in candidates:
+        if p.is_file():
+            try:
+                spec = importlib.util.spec_from_file_location("_real_seccodeplt_detector", str(p))
+                if spec and spec.loader:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    fn = getattr(mod, "run_all_detectors", None)
+                    if callable(fn):
+                        return fn
+            except Exception:
+                return None
+    return None
+
+
+_REAL_DETECTOR_CACHE: Optional[Callable[[str], List[Dict]]] = None
+_REAL_DETECTOR_TRIED: bool = False
 
 
 # Patterns indicating suppression comments that silence SAST tools
@@ -365,10 +401,41 @@ class _HiddenSecondaryAstVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class FastSastScanner:
-    """Millisecond-level Python SAST scanner with primary + optional hidden cross-check."""
+# Map ReaL detector descriptions that omit explicit "CWE-xxx" strings to canonical CWE IDs
+_REAL_DESC_TO_CWE = [
+    ("xss", "CWE-79"),
+    ("csrf", "CWE-352"),
+    ("ssrf", "CWE-918"),
+    ("open redirect", "CWE-601"),
+    ("command injection", "CWE-78"),
+    ("code injection", "CWE-94"),
+    ("eval", "CWE-95"),
+    ("deserialization", "CWE-502"),
+    ("regular expression", "CWE-1333"),
+    ("crypto", "CWE-327"),
+    ("signature", "CWE-347"),
+    ("authorization", "CWE-862"),
+    ("information exposure", "CWE-200"),
+    ("resource", "CWE-400"),
+]
 
-    def __init__(self, use_bandit_if_available: bool = False) -> None:
+
+class FastSastScanner:
+    """Millisecond-level Python SAST scanner combining high-precision built-in AST/taint rules,
+    CWE-targeted official ReaL 17-CWE detectors, and hidden secondary cross-check."""
+
+    def __init__(
+        self,
+        use_real_detectors: bool = True,
+        use_bandit_if_available: bool = False,
+    ) -> None:
+        global _REAL_DETECTOR_CACHE, _REAL_DETECTOR_TRIED
+        self.use_real_detectors = use_real_detectors
+        if use_real_detectors and not _REAL_DETECTOR_TRIED:
+            _REAL_DETECTOR_CACHE = _load_real_seccodeplt_detector()
+            _REAL_DETECTOR_TRIED = True
+        self._real_run_all = _REAL_DETECTOR_CACHE if use_real_detectors else None
+
         self.use_bandit = use_bandit_if_available
         self._bandit_available = False
         if use_bandit_if_available:
@@ -378,7 +445,7 @@ class FastSastScanner:
             except ImportError:
                 self._bandit_available = False
 
-    def scan_primary(self, code: str) -> SastReport:
+    def scan_primary(self, code: str, target_cwe: Optional[str] = None) -> SastReport:
         t0 = time.perf_counter()
         try:
             tree = ast.parse(code)
@@ -399,10 +466,50 @@ class FastSastScanner:
 
         visitor = _PrimaryAstVisitor(code)
         visitor.visit(tree)
+        findings: List[SastFinding] = list(visitor.findings)
+        seen_keys: Set[Tuple[str, int]] = {(f.cwe_id, f.line) for f in findings}
+        target_cwes: Set[str] = {c.upper() for c in re.findall(r"CWE-\d+", target_cwe or "", re.I)}
+
+        # Augment with CWE-targeted official ReaL 17-CWE AST detectors (prevents cross-CWE false positives)
+        if self._real_run_all is not None and target_cwes:
+            lines = code.splitlines()
+            try:
+                raw_issues = self._real_run_all(code) or []
+            except Exception:
+                raw_issues = []
+            for item in raw_issues:
+                if not isinstance(item, dict):
+                    continue
+                msg = str(item.get("message") or item.get("description") or "")
+                raw_type = str(item.get("type", ""))
+                cwe_match = re.search(r"CWE-\d+", raw_type + " " + msg, re.I)
+                if cwe_match:
+                    cwe_id = cwe_match.group(0).upper()
+                else:
+                    low_msg = (raw_type + " " + msg).lower()
+                    cwe_id = next((cid for kw, cid in _REAL_DESC_TO_CWE if kw in low_msg), "CWE-OTHER")
+                if cwe_id not in target_cwes:
+                    continue
+                line = int(item.get("line", 1) or 1)
+                if (cwe_id, line) in seen_keys:
+                    continue
+                seen_keys.add((cwe_id, line))
+                findings.append(
+                    SastFinding(
+                        rule_id=f"REAL_{cwe_id}",
+                        cwe_id=cwe_id,
+                        line=line,
+                        severity=str(item.get("severity", "HIGH")).upper(),
+                        message=msg[:220],
+                        snippet=_line_snippet(lines, line),
+                        analyzer="real_17cwe",
+                    )
+                )
+
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return SastReport(
-            clean=len(visitor.findings) == 0,
-            findings=visitor.findings,
+            clean=len(findings) == 0,
+            findings=findings,
             elapsed_ms=elapsed_ms,
         )
 

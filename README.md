@@ -24,33 +24,39 @@ GatedFix-RL trains compact code LLMs (e.g., `Qwen3.5-4B` / `Qwen3-4B`) via LoRA 
 
 ```text
 GatedFix-RL/
+├── ROUTE1_CHANGES_AND_NEXT_STEPS.md      # Latest Route 1 upgrades + AutoDL SFT/RL runbook
 ├── GatedFix-RL_Feasible_Design.md        # Full experimental design (v2.0)
 ├── ITERATION_PLAN.md                     # Iter 0 -> Iter 4 execution roadmap & Go/No-Go gates
-├── IMPLEMENTATION_DETAILS.md             # Iter 0 module details & benchmark latencies
-├── AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md    # Step-by-step AutoDL + vLLM runbook for Qwen3.5-4B
+├── IMPLEMENTATION_DETAILS.md             # Module implementation details & benchmark latencies
+├── AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md    # AutoDL + vLLM baseline eval runbook for Qwen3.5-4B
 ├── src/gatedfix/
 │   ├── schemas.py                        # Unified task, report, trajectory, and reward schemas
-│   ├── sast_scanner.py                   # Millisecond AST/taint SAST + hidden cross-analyzer + anti-hack
+│   ├── sast_scanner.py                   # Millisecond AST/taint SAST + CWE-targeted ReaL 17-CWE + anti-hack
 │   ├── sandbox.py                        # Zero-Docker subprocess + rlimit functional test sandbox
 │   ├── rewards.py                        # Additive (M2a), Gated+Anti-Hack (M2b), Step-Delta Weights (M3)
-│   ├── env.py                            # Unified 5-tool multi-turn repair environment (`git diff`)
+│   ├── env.py                            # Unified pure-XML 5-tool multi-turn repair environment (`git diff`)
 │   ├── agent.py                          # vLLM/OpenAI-compatible backend (with Qwen3.5 <think> logging)
 │   └── data_prep.py                      # Seed repair tasks, context wrapper, PatchEval Python triage
 ├── scripts/
 │   ├── run_iter0_demo.py                 # End-to-end Iter 0 smoke test & reward-hacking comparison
 │   ├── eval_qwen35_patcheval.py          # Qwen3.5-4B baseline evaluator on PatchEval-Verified Python
-│   └── patcheval_iter0_triage.py         # PatchEval Python filter & Docker extraction helper
+│   ├── patcheval_iter0_triage.py         # PatchEval Python filter & Docker extraction helper
+│   ├── build_real_repair_dataset.py      # Build real Python repair tasks (CWEval + SecCodePLT+)
+│   ├── collect_sft_trajectories.py       # Rejection-sampled SFT collector & K=4 frontier RL filter
+│   ├── train_iter1_sft_lora.py           # Assistant-masked LoRA SFT + weight merge
+│   └── train_iter2_grpo_lora.py          # Single-GPU Multi-Turn LoRA Dr. GRPO + DAPO + Step-Delta RL
 ├── tests/
-│   └── test_iter0_core.py                # Unit tests (stdlib unittest / pytest compatible)
+│   └── test_iter0_core.py                # Unit tests (10 tests, stdlib unittest / pytest compatible)
 ├── paper/
 │   ├── Agentic_RL_VulRepair_Paper_Summary.md  # Survey of 15 RL/Agentic RL vulnerability repair papers
 │   └── download_papers.py                # Script to download referenced arXiv PDFs locally
-└── datasets/                             # Python-only subsets (SecCodePLT+, SafeSQL, CWEval, PatchEval)
+├── datasets/                             # Python-only subsets (SecCodePLT+, SafeSQL, CWEval, PatchEval)
+└── outputs/                              # Qwen3.5-4B M0 NoThink & Think 70-CVE baseline results
 ```
 
 ---
 
-## Quickstart (Iter 0 Verification)
+## Quickstart
 
 Iter 0 runs on **Python 3.10+ standard library** with zero mandatory third-party packages:
 
@@ -62,4 +68,4 @@ python3 -m unittest discover -s tests -v
 python3 scripts/run_iter0_demo.py
 ```
 
-For running `Qwen/Qwen3.5-4B` zero-shot evaluation on AutoDL, see [AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md](./AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md).
+For AutoDL setup, Iter 1 SFT, and Iter 2–3 LoRA RL training (`M2a / M2b / M3`), follow [ROUTE1_CHANGES_AND_NEXT_STEPS.md](./ROUTE1_CHANGES_AND_NEXT_STEPS.md).
