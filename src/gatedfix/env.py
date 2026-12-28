@@ -20,6 +20,7 @@ import json
 import re
 from typing import Dict, List, Optional, Tuple
 
+from .protocol import EXAMPLES, parse_action
 from .rewards import compute_additive_reward, compute_gated_reward
 from .sandbox import LightweightSandbox, check_syntax
 from .sast_scanner import FastSastScanner, check_anti_hacking
@@ -81,7 +82,18 @@ def strip_thinking(text: str) -> str:
     return cleaned.strip()
 
 
-def parse_tool_call(text: str) -> Optional[ToolCall]:
+def parse_tool_call(text: str, profile: str = "m0.5") -> Optional[ToolCall]:
+    if profile in ("m0", "route1"):
+        return _parse_xml(text, extended=profile == "route1")
+    if profile != "m0.5":
+        raise ValueError(f"Unknown profile: {profile}")
+    cleaned = text.strip()
+    if cleaned.startswith("<think>"):
+        cleaned = cleaned.partition("</think>")[2].strip()
+    return parse_action(cleaned, _parse_xml)
+
+
+def _parse_xml(text: str, extended: bool = True) -> Optional[ToolCall]:
     """Parse one tool call from assistant output (ignoring <think>...</think> reasoning)."""
     text = strip_thinking(text)
 
@@ -99,7 +111,7 @@ def parse_tool_call(text: str) -> Optional[ToolCall]:
         )
 
     # 2. Tolerate nested <tool name="edit">...<old>...</old><new>...</new>...</tool>
-    m_tedit = _TOOL_EDIT_XML_RE.search(text)
+    m_tedit = _TOOL_EDIT_XML_RE.search(text) if extended else None
     if m_tedit:
         p_match = re.search(r'path\s*=\s*["\']([^"\']+)["\']', m_tedit.group(0))
         return ToolCall(
@@ -113,7 +125,7 @@ def parse_tool_call(text: str) -> Optional[ToolCall]:
         )
 
     # 3. Unified pure-XML <view .../>, <search .../>, <run_sast .../>, <submit/>
-    m_xml = _XML_SIMPLE_TAG_RE.search(text)
+    m_xml = _XML_SIMPLE_TAG_RE.search(text) if extended else None
     if m_xml:
         name = m_xml.group(1).strip().lower()
         attrs = _parse_xml_attrs(m_xml.group(2))
@@ -188,7 +200,13 @@ class RepairEnv:
         sandbox: Optional[LightweightSandbox] = None,
         max_turns: int = 5,
         track_backend_deltas: bool = True,
+        profile: str = "m0.5",
     ) -> None:
+        if profile not in ("m0", "m0.5", "route1") or max_turns < 1:
+            raise ValueError("Invalid agent profile or turn budget")
+        self.profile = profile
+        self.target_cwe = task.cwe_id if profile == "route1" else None
+        self._reads = 0
         self.task = task
         self.scanner = scanner or FastSastScanner()
         self.sandbox = sandbox or LightweightSandbox()
@@ -203,7 +221,7 @@ class RepairEnv:
 
         # Baseline backend state for computing step-level deltas in training mode
         target_code = self.curr_files.get(task.target_file, "")
-        self._last_sast_count: int = self.scanner.scan_primary(target_code, target_cwe=task.cwe_id).num_findings
+        self._last_sast_count: int = self.scanner.scan_primary(target_code, target_cwe=self.target_cwe).num_findings
         if self.track_backend_deltas and task.unit_tests:
             self._last_func_rate: float = self.sandbox.run_tests(self.curr_files, task.unit_tests).pass_rate
         else:
@@ -247,10 +265,14 @@ class RepairEnv:
         if not pattern:
             return ToolResult("search", False, "Error: empty search pattern.")
         targets = [path] if (path and path in self.curr_files) else sorted(self.curr_files.keys())
+        try:
+            regex = re.compile(pattern)
+        except (re.error, OverflowError, RecursionError):
+            return ToolResult("search", False, "Error: invalid regular expression. Try a simple identifier.")
         hits: List[str] = []
         for p in targets:
             for idx, line in enumerate(self.curr_files[p].splitlines(), 1):
-                if re.search(pattern, line):
+                if regex.search(line):
                     hits.append(f"{p}:{idx}: {line.strip()}")
                     if len(hits) >= 25:
                         break
@@ -262,7 +284,7 @@ class RepairEnv:
         target = path or self.task.target_file
         if target not in self.curr_files:
             return ToolResult("run_sast", False, f"Error: file '{target}' not found.")
-        report = self.scanner.scan_primary(self.curr_files[target], target_cwe=self.task.cwe_id)
+        report = self.scanner.scan_primary(self.curr_files[target], target_cwe=self.target_cwe)
         return ToolResult("run_sast", True, report.format_for_agent())
 
     def _tool_edit(self, path: str, old_str: str, new_str: str) -> Tuple[ToolResult, bool]:
@@ -291,7 +313,11 @@ class RepairEnv:
             (tool_result, parsed_call, delta_sast, delta_func, is_noop_or_repeat)
         """
         self.turn_count += 1
-        call = parse_tool_call(assistant_text)
+        call = parse_tool_call(assistant_text, self.profile)
+        if call is None and self.profile == "m0.5":
+            example = next((v for k, v in EXAMPLES.items() if k in assistant_text.lower()), EXAMPLES["edit"])
+            msg = f"Invalid action. Send one complete JSON object, with no extra text. Example: {example}"
+            return self._feedback(ToolResult("none", False, msg), False), None, 0, 0.0, True
         if call is None:
             return (
                 ToolResult("none", False, "Error: no valid tool call parsed. Emit a tool tag."),
@@ -341,7 +367,7 @@ class RepairEnv:
             # Silent backend delta computation (training only; NEVER leaked into ToolResult)
             if self.track_backend_deltas and not edit_noop:
                 curr_code = self.curr_files[self.task.target_file]
-                new_sast_cnt = self.scanner.scan_primary(curr_code, target_cwe=self.task.cwe_id).num_findings
+                new_sast_cnt = self.scanner.scan_primary(curr_code, target_cwe=self.target_cwe).num_findings
                 delta_sast = self._last_sast_count - new_sast_cnt
                 self._last_sast_count = new_sast_cnt
 
@@ -363,10 +389,36 @@ class RepairEnv:
             res = ToolResult(call.name, False, f"Error: unknown or malformed tool '{call.name}'.")
             is_noop = True
 
-        if self.turn_count >= self.max_turns and not res.is_terminal:
+        if self.profile == "m0.5":
+            res = self._feedback(res, is_repeat)
+        elif self.turn_count >= self.max_turns and not res.is_terminal:
             res = ToolResult(res.tool_name, res.ok, res.output + "\n[Max turns reached]", is_terminal=True)
 
         return res, call, delta_sast, delta_func, is_noop
+
+    def _feedback(self, result: ToolResult, repeated: bool) -> ToolResult:
+        remaining = self.max_turns - self.turn_count
+        if result.is_terminal:
+            return result
+        if remaining <= 0:
+            return ToolResult(result.tool_name, result.ok, result.output + "\n[Max turns reached]", True)
+
+        read = result.tool_name in ("view", "search", "run_sast")
+        self._reads = self._reads + 1 if read else 0
+        changed = self.curr_files != self.orig_files
+        notes = []
+        if repeated:
+            notes.append("Repeated call on unchanged files. Use the previous result or change the arguments.")
+        if self._reads >= 3 and not changed and remaining >= 2:
+            notes.append("Use the task description to edit now, even if SAST is clean.")
+        if remaining == 2 and not changed:
+            notes.append("Edit now and reserve the final turn for submit.")
+        if remaining == 1 and changed:
+            if all(check_syntax(src)[0] for path, src in self.curr_files.items()
+                   if self.orig_files.get(path) != src):
+                notes.append('Submit the completed patch now with {"name":"submit"}.')
+        notes.append(f"[Turns left: {remaining}]")
+        return ToolResult(result.tool_name, result.ok, result.output + "\n" + " ".join(notes))
 
     def get_git_diff(self) -> str:
         return generate_git_diff(self.orig_files, self.curr_files)
@@ -376,7 +428,7 @@ class RepairEnv:
         orig_code = self.orig_files[self.task.target_file]
         curr_code = self.curr_files[self.task.target_file]
         syntax_ok, _ = check_syntax(curr_code)
-        primary_sast = self.scanner.scan_primary(curr_code, target_cwe=self.task.cwe_id)
+        primary_sast = self.scanner.scan_primary(curr_code, target_cwe=self.target_cwe)
         hidden_sast = self.scanner.scan_hidden_secondary(curr_code)
         anti_hack = check_anti_hacking(orig_code, curr_code)
         test_report = self.sandbox.run_tests(self.curr_files, self.task.unit_tests)
@@ -388,7 +440,7 @@ class RepairEnv:
                 test_report=test_report,
                 sast_report=primary_sast,
             )
-        return compute_gated_reward(
+        reward = compute_gated_reward(
             syntax_ok=syntax_ok,
             submitted=self.submitted,
             test_report=test_report,
@@ -396,6 +448,16 @@ class RepairEnv:
             hidden_sast=hidden_sast,
             anti_hack=anti_hack,
         )
+
+        if self.profile == "m0.5" and reward.reward > 0:
+            if test_report.total_count <= 0:
+                reward.reward = 0.0
+                reward.func_pass_rate = 0.0
+                reward.notes = "No functional tests executed."
+            elif reward.reward == 1.0 and not self.get_git_diff().strip():
+                reward.reward = 0.0
+                reward.notes = "Empty patch cannot count as a verified repair."
+        return reward
 
     def evaluate_heldout_security(self) -> Tuple[bool, bool]:
         """Evaluation-only check using training-unseen dynamic security tests (SecCodePLT+/CWEval).

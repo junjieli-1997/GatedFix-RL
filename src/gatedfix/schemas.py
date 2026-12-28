@@ -93,6 +93,7 @@ class ToolCall:
     name: str
     args: Dict[str, Any] = field(default_factory=dict)
     raw_text: str = ""
+    format: str = "legacy"
 
 
 @dataclass

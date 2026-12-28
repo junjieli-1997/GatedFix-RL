@@ -41,7 +41,7 @@ import torch.nn.functional as F
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from gatedfix.agent import SYSTEM_PROMPT
+from gatedfix.agent import ROUTE1_SYSTEM_PROMPT
 from gatedfix.data_prep import load_tasks_jsonl
 from gatedfix.env import RepairEnv, strip_thinking
 from gatedfix.rewards import compute_step_delta_weights
@@ -98,9 +98,9 @@ def collect_one_rollout(
 ) -> EpisodeRollout:
     """Run one multi-turn rollout directly with the active LoRA policy."""
     model.eval()
-    env = RepairEnv(task, scanner=scanner, sandbox=sandbox, max_turns=max_turns, track_backend_deltas=True)
+    env = RepairEnv(task, profile="route1", scanner=scanner, sandbox=sandbox, max_turns=max_turns, track_backend_deltas=True)
     messages: List[Dict[str, str]] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": ROUTE1_SYSTEM_PROMPT},
         {"role": "user", "content": env.initial_prompt()},
     ]
 

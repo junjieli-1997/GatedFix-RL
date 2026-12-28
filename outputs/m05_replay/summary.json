@@ -1,0 +1,21 @@
+{
+  "mode": "offline_parser_replay",
+  "nothink": {
+    "episodes": 70,
+    "turns": 510,
+    "original_parse_errors": 89,
+    "newly_parsed": 43,
+    "additional_syntax_valid_edits": 38,
+    "lost_calls": 1,
+    "previously_empty_with_possible_edit": 8
+  },
+  "think": {
+    "episodes": 70,
+    "turns": 531,
+    "original_parse_errors": 56,
+    "newly_parsed": 35,
+    "additional_syntax_valid_edits": 29,
+    "lost_calls": 0,
+    "previously_empty_with_possible_edit": 8
+  }
+}

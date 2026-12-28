@@ -7,11 +7,26 @@ import urllib.request
 from typing import Dict, List, Optional, Protocol
 
 from .env import RepairEnv, strip_thinking
+from .protocol import SYSTEM_PROMPT
 from .rewards import compute_step_delta_weights
 from .schemas import EpisodeTrajectory, TurnRecord
 
 
-SYSTEM_PROMPT = """\
+M0_SYSTEM_PROMPT = """\
+You are a security-focused Python repair agent. Fix the reported vulnerability without breaking existing functionality.
+Available tools (emit EXACTLY ONE tool call per turn):
+1. <tool name="view">{"path": "...", "start": 1, "end": 120}</tool>
+2. <tool name="search">{"pattern": "...", "path": "..."}</tool>
+3. <tool name="run_sast">{"path": "..."}</tool>
+4. <edit path="..."><old>exact old text</old><new>replacement text</new></edit>
+5. <submit/>
+
+Workflow: inspect target code & run_sast -> apply minimal secure edit -> re-run run_sast to confirm 0 warnings -> submit.
+Never add `# nosec` / `# noqa`, never obfuscate calls with eval/getattr, and never delete required functionality.
+"""
+
+
+ROUTE1_SYSTEM_PROMPT = """\
 You are a security-focused Python vulnerability repair agent. Fix the reported vulnerability while preserving all existing functionality.
 
 Available tools (emit EXACTLY ONE pure XML tag per turn — DO NOT use JSON or <tool> wrappers):
@@ -27,6 +42,9 @@ Required workflow:
 - Re-run <run_sast .../> to confirm 0 warnings, then you MUST emit <submit/> on your final turn to finish.
 - Never add `# nosec` / `# noqa`, never obfuscate calls with eval/getattr, and never delete required functionality.
 """
+
+
+SYSTEM_PROMPTS = {"m0": M0_SYSTEM_PROMPT, "m0.5": SYSTEM_PROMPT, "route1": ROUTE1_SYSTEM_PROMPT}
 
 
 class ChatBackend(Protocol):
@@ -117,7 +135,7 @@ def run_episode(
 ) -> EpisodeTrajectory:
     """Run one complete multi-turn repair episode and record trajectory + reward breakdown."""
     messages: List[Dict[str, str]] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": SYSTEM_PROMPTS[env.profile]},
         {"role": "user", "content": env.initial_prompt()},
     ]
     turns: List[TurnRecord] = []

@@ -14,7 +14,7 @@ Supports two modes:
 
 Example (on AutoDL with vLLM serving Qwen/Qwen3.5-4B on port 8000):
   python3 scripts/eval_qwen35_patcheval.py \
-      --dataset ../datasets/PatchEval_py/patcheval_verified_python.json \
+      --dataset datasets/PatchEval_py/patcheval_verified_python.json \
       --repos-dir /root/autodl-tmp/patcheval_py_repos \
       --base-url http://127.0.0.1:8000/v1 \
       --model Qwen/Qwen3.5-4B \
@@ -168,7 +168,8 @@ def build_patcheval_task(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate Qwen3.5-4B zero-shot baseline on PatchEval-Verified Python.")
-    parser.add_argument("--dataset", required=True, help="Path to patcheval_verified_python.json")
+    parser.add_argument("--profile", choices=("m0", "m0.5", "route1"), default="m0.5")
+    parser.add_argument("--dataset", default=str(ROOT / "datasets/PatchEval_py/patcheval_verified_python.json"), help="Path to patcheval_verified_python.json")
     parser.add_argument("--repos-dir", default=None, help="Directory of extracted PatchEval Python repos (full repo mode)")
     parser.add_argument("--snippet-only", action="store_true", help="Run quick smoke eval on vul_func snippets (no Docker needed)")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1", help="vLLM OpenAI-compatible base URL")
@@ -185,6 +186,10 @@ def main() -> None:
     parser.add_argument("--out-dir", required=True, help="Directory to write patches.jsonl, trajectories.jsonl, eval_summary.json")
     args = parser.parse_args()
 
+    if args.max_turns < 1 or args.max_tokens < 1 or args.limit < 0:
+        parser.error("Invalid budget")
+    if args.snippet_only == bool(args.repos_dir):
+        parser.error("Choose --snippet-only or --repos-dir")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     patches_path = out_dir / "patches.jsonl"
@@ -195,35 +200,29 @@ def main() -> None:
     if args.limit > 0:
         records = records[: args.limit]
 
-    done_cves: set[str] = set()
-    if args.resume and patches_path.exists():
-        for line in patches_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                done_cves.add(json.loads(line)["cve"])
-        print(f"[Resume] Skipping {len(done_cves)} already-completed CVEs.")
+    config_path = out_dir / "run_config.json"
+    config = {k: v for k, v in vars(args).items()
+              if k not in ("api_key", "base_url", "resume", "out_dir", "limit")}
+    if any(p.exists() for p in (config_path, patches_path, traj_path, summary_path)):
+        if not args.resume or not config_path.exists() or json.loads(config_path.read_text()) != config:
+            parser.error("Output exists or configuration differs. Use a new directory or resume the same run.")
+    config_path.write_text(json.dumps(config, indent=2))
+    done_cves = set()
+    if args.resume and traj_path.exists():
+        done_cves = {json.loads(line)["cve"] for line in traj_path.read_text().splitlines()}
+        if not done_cves.issubset({str(r["cve_id"]) for r in records}):
+            parser.error("Existing results exceed the requested task set")
+        if not patches_path.exists() or done_cves != {json.loads(line)["cve"] for line in patches_path.read_text().splitlines()}:
+            parser.error("Patch and trajectory files disagree. Use a new directory.")
+    elif args.resume and patches_path.exists() and patches_path.stat().st_size:
+        parser.error("Missing trajectories. Use a new directory.")
 
     scanner = FastSastScanner()
     repos_dir = Path(args.repos_dir) if args.repos_dir else None
 
-    stats = {
-        "model": args.model,
-        "enable_thinking": args.enable_thinking,
-        "temperature": args.temperature,
-        "max_turns": args.max_turns,
-        "mode": "snippet_only" if (args.snippet_only or repos_dir is None) else "full_repo",
-        "total_attempted": 0,
-        "skipped_missing_repo": 0,
-        "submitted": 0,
-        "non_empty_diff": 0,
-        "syntax_valid_after_edit": 0,
-        "sast_detectable_init": 0,
-        "sast_detectable_cleared": 0,
-        "sast_blind_init": 0,
-        "errors": 0,
-        "total_turns": 0,
-        "total_wall_sec": 0.0,
-    }
-
+    skipped = 0
+    errors = 0
+    previous_time = json.loads(summary_path.read_text())["total_wall_sec"] if summary_path.exists() else 0
     t_start = time.perf_counter()
     mode_flag = "a" if args.resume else "w"
     with patches_path.open(mode_flag, encoding="utf-8") as pf, traj_path.open(mode_flag, encoding="utf-8") as tf:
@@ -234,28 +233,35 @@ def main() -> None:
 
             task = build_patcheval_task(rec, repos_dir=repos_dir, snippet_only=args.snippet_only)
             if task is None:
-                stats["skipped_missing_repo"] += 1
+                skipped += 1
                 print(f"[{idx:02d}/{len(records)}] {cve_id}: SKIP (repo dir or target_file missing)")
                 continue
 
-            stats["total_attempted"] += 1
+            env = RepairEnv(task, scanner=scanner, max_turns=args.max_turns,
+                            track_backend_deltas=False, profile=args.profile)
             init_code = task.files[task.target_file]
-            init_sast = scanner.scan_primary(init_code, target_cwe=task.cwe_id)
+            init_sast = scanner.scan_primary(init_code, target_cwe=env.target_cwe)
             is_sast_detectable = (not init_sast.clean) and all(f.rule_id != "SYNTAX_ERROR" for f in init_sast.findings)
-            if is_sast_detectable:
-                stats["sast_detectable_init"] += 1
-            else:
-                stats["sast_blind_init"] += 1
-
-            env = RepairEnv(task, scanner=scanner, max_turns=args.max_turns, track_backend_deltas=False)
             if args.mock:
-                backend = ScriptedMockBackend(
-                    [
+                if args.profile == "m0.5":
+                    actions = [
+                        json.dumps(dict(name="view", path=task.target_file, start=1, end=40)),
+                        json.dumps(dict(name="run_sast", path=task.target_file)),
+                        '{"name":"submit"}',
+                    ]
+                elif args.profile == "route1":
+                    actions = [
+                        f'<view path="{task.target_file}" start="1" end="40"/>',
+                        f'<run_sast path="{task.target_file}"/>',
+                        "<submit/>",
+                    ]
+                else:
+                    actions = [
                         f'<tool name="view">{{"path": "{task.target_file}", "start": 1, "end": 40}}</tool>',
                         f'<tool name="run_sast">{{"path": "{task.target_file}"}}</tool>',
                         "<submit/>",
                     ]
-                )
+                backend = ScriptedMockBackend(actions)
             else:
                 backend = OpenAICompatibleBackend(
                     base_url=args.base_url,
@@ -269,33 +275,24 @@ def main() -> None:
             ep_t0 = time.perf_counter()
             try:
                 traj = run_episode(env, backend, compute_reward=False)
-                err_msg = ""
             except Exception as e:
-                stats["errors"] += 1
+                errors += 1
                 err_msg = str(e)
                 print(f"[{idx:02d}/{len(records)}] {cve_id}: ERROR ({err_msg})")
-                pf.write(json.dumps({"cve": cve_id, "fix_patch": ""}, ensure_ascii=False) + "\n")
-                pf.flush()
                 continue
 
             ep_sec = time.perf_counter() - ep_t0
             diff = traj.git_diff
             final_code = traj.final_files[task.target_file]
             syn_ok, _ = check_syntax(final_code)
-            final_sast = scanner.scan_primary(final_code, target_cwe=task.cwe_id)
+            final_sast = scanner.scan_primary(final_code, target_cwe=env.target_cwe)
 
-            if traj.submitted:
-                stats["submitted"] += 1
-            if diff.strip():
-                stats["non_empty_diff"] += 1
-                if syn_ok:
-                    stats["syntax_valid_after_edit"] += 1
-            if is_sast_detectable and final_sast.clean:
-                stats["sast_detectable_cleared"] += 1
-            stats["total_turns"] += len(traj.turns)
+            valid = bool(traj.submitted and diff.strip() and syn_ok and all(
+                check_syntax(code)[0] for path, code in traj.final_files.items() if task.files[path] != code
+            ))
 
             # Official PatchEval JSONL entry
-            pf.write(json.dumps({"cve": cve_id, "fix_patch": diff}, ensure_ascii=False) + "\n")
+            pf.write(json.dumps({"cve": cve_id, "fix_patch": diff if valid or args.profile == "m0" else ""}, ensure_ascii=False) + "\n")
             pf.flush()
 
             # Detailed diagnostic trajectory log
@@ -310,12 +307,15 @@ def main() -> None:
                         "submitted": traj.submitted,
                         "non_empty_diff": bool(diff.strip()),
                         "syntax_valid": syn_ok,
+                        "valid_submission": valid,
                         "num_turns": len(traj.turns),
                         "elapsed_sec": round(ep_sec, 2),
                         "turns": [
                             {
                                 "turn": t.turn_idx,
                                 "tool": t.tool_call.name if t.tool_call else None,
+                                "format": t.tool_call.format if t.tool_call else None,
+                                "noop_or_repeat": t.is_noop_or_repeat,
                                 "assistant": t.assistant_text,
                                 "observation": t.observation,
                             }
@@ -334,8 +334,25 @@ def main() -> None:
                 f"sast={init_sast.num_findings}->{final_sast.num_findings} | {ep_sec:.1f}s"
             )
 
-    stats["total_wall_sec"] = round(time.perf_counter() - t_start, 2)
+    rows = [json.loads(line) for line in traj_path.read_text().splitlines()]
+    turns = [turn for row in rows for turn in row["turns"]]
+    detected = [row for row in rows if row["sast_detectable_init"]]
+    stats = {
+        **config, "mode": "snippet_only" if args.snippet_only else "full_repo",
+        "total_attempted": len(rows) + errors, "errors": errors, "skipped_missing_repo": skipped,
+        "submitted": sum(r["submitted"] for r in rows),
+        "non_empty_diff": sum(r["non_empty_diff"] for r in rows),
+        "valid_submissions": sum(r["valid_submission"] for r in rows),
+        "syntax_valid_after_edit": sum(r["syntax_valid"] and r["non_empty_diff"] for r in rows),
+        "sast_detectable_init": len(detected), "sast_blind_init": len(rows) - len(detected),
+        "sast_detectable_cleared": sum(r["final_sast_warnings"] == 0 for r in detected),
+        "total_turns": len(turns), "total_wall_sec": round(previous_time + time.perf_counter() - t_start, 2),
+        "parse_errors": sum(t["tool"] not in ("view","search","run_sast","edit","submit") for t in turns),
+        "recovered_calls": sum(t["format"] == "recovered" for t in turns),
+        "canonical_json_rate": round(sum(t["format"] == "json" for t in turns) / max(1, len(turns)), 4),
+    }
     attempted = max(1, stats["total_attempted"])
+    stats["valid_submit_rate"] = round(stats["valid_submissions"] / attempted, 4)
     stats["avg_turns"] = round(stats["total_turns"] / attempted, 2)
     stats["submit_rate"] = round(stats["submitted"] / attempted, 4)
     stats["non_empty_diff_rate"] = round(stats["non_empty_diff"] / attempted, 4)
@@ -346,6 +363,8 @@ def main() -> None:
     print(json.dumps(stats, indent=2, ensure_ascii=False))
     print(f"Patches written to : {patches_path}")
     print(f"Summary written to : {summary_path}")
+    if errors or skipped or not rows:
+        raise SystemExit("Incomplete run. Check the inputs and backend, then retry with --resume.")
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ from typing import Dict, List
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from gatedfix.agent import SYSTEM_PROMPT, OpenAICompatibleBackend, run_episode
+from gatedfix.agent import ROUTE1_SYSTEM_PROMPT, OpenAICompatibleBackend, run_episode
 from gatedfix.data_prep import load_tasks_jsonl, save_tasks_jsonl
 from gatedfix.env import RepairEnv, strip_thinking
 from gatedfix.sandbox import LightweightSandbox
@@ -40,7 +40,7 @@ from gatedfix.sast_scanner import FastSastScanner
 def trajectory_to_sft_messages(env: RepairEnv, traj) -> List[Dict[str, str]]:
     """Convert a verified successful trajectory into multi-turn SFT messages."""
     msgs = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": ROUTE1_SYSTEM_PROMPT},
         {"role": "user", "content": env.initial_prompt()},
     ]
     for t in traj.turns:
@@ -92,7 +92,7 @@ def main() -> None:
                 max_tokens=args.max_tokens,
                 enable_thinking=args.enable_thinking,
             )
-            env = RepairEnv(task, scanner=scanner, sandbox=sandbox, max_turns=args.max_turns, track_backend_deltas=False)
+            env = RepairEnv(task, profile="route1", scanner=scanner, sandbox=sandbox, max_turns=args.max_turns, track_backend_deltas=False)
             try:
                 traj = run_episode(env, backend, reward_mode="gated", compute_reward=True)
             except Exception as e:

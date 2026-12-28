@@ -1,5 +1,7 @@
 # Route 1 改造说明、AutoDL 下一步实操手册与文档清理清单
 
+> Route 1 使用 XML。运行 PatchEval 时请传 `--profile route1`。当前机器的路径与依赖见 [AutoDL 环境](./docs/AUTODL_ENV.md)。M0.5 的 JSON 试训见 [TODO](./docs/TODO.md)。
+
 > 生成日期：2026-12-25 ｜ 适用基座：`Qwen/Qwen3.5-4B`（单卡 RTX 6000D 84GB）｜ 全部 10 项单元测试已通过
 
 ---
@@ -159,11 +161,11 @@ python3 scripts/train_iter2_grpo_lora.py \
 |---|---|---|---|
 | [SecureFix-R1_experiment_design.md](./SecureFix-R1_experiment_design.md) | **严重过时** | **直接删除** | 早期废弃的 v0.1 方案（打算手造 1,000 个 Flask 仓库、8×A100 全参 RL、存在 `run_tests` 训测不一致和 `0.6*sec+0.4*sast` 奖励漏洞），留着反而误导人 |
 | [RL_for_Code_Security_Reading_List.md](./RL_for_Code_Security_Reading_List.md) | **大部分重复** | **可删除**（或移至 `paper/` 归档） | 核心 15 篇安全 RL 论文已全部被更详尽、带本地 PDF 的 [paper/Agentic_RL_VulRepair_Paper_Summary.md](./paper/Agentic_RL_VulRepair_Paper_Summary.md) 取代 |
-| [IMPLEMENTATION_DETAILS.md](./IMPLEMENTATION_DETAILS.md) | **略有滞后** | **后续小更新** | 目前只记录到 Iter 0，未包含本次 Route 1 新增的纯 XML 协议、ReaL CWE 定向检测与 SFT/GRPO 脚本 |
+| [IMPLEMENTATION_DETAILS.md](./docs/IMPLEMENTATION_DETAILS.md) | **略有滞后** | **后续小更新** | 目前只记录到 Iter 0，未包含本次 Route 1 新增的纯 XML 协议、ReaL CWE 定向检测与 SFT/GRPO 脚本 |
 | [README.md](./README.md) | **基本最新** | **微调目录树** | 删掉旧文档引用，把 [ROUTE1_CHANGES_AND_NEXT_STEPS.md](./ROUTE1_CHANGES_AND_NEXT_STEPS.md) 和 4 个新训练脚本补进结构图 |
-| [AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md](./AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md) | **有效参考** | **保留**（可补一句 `OMP_NUM_THREADS=4`） | 你已靠它跑通了 `M0` 70 例评测，后续跑全仓库 PatchEval 时仍会用到第三节 Docker 流程 |
-| [GatedFix-RL_Feasible_Design.md](./GatedFix-RL_Feasible_Design.md) | **核心设计 v2.0** | **保留** | 项目整体科学动机、奖励公式与实验矩阵的权威总纲 |
-| [ITERATION_PLAN.md](./ITERATION_PLAN.md) | **核心路线图** | **保留** | Iter 0 → Iter 4 里程碑与 Go/No-Go 验收标准 |
+| [AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md](./docs/AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md) | **有效参考** | **保留**（可补一句 `OMP_NUM_THREADS=4`） | 你已靠它跑通了 `M0` 70 例评测，后续跑全仓库 PatchEval 时仍会用到第三节 Docker 流程 |
+| [GatedFix-RL_Feasible_Design.md](./docs/GatedFix-RL_Feasible_Design.md) | **核心设计 v2.0** | **保留** | 项目整体科学动机、奖励公式与实验矩阵的权威总纲 |
+| [ITERATION_PLAN.md](./docs/ITERATION_PLAN.md) | **核心路线图** | **保留** | Iter 0 → Iter 4 里程碑与 Go/No-Go 验收标准 |
 | [ROUTE1_CHANGES_AND_NEXT_STEPS.md](./ROUTE1_CHANGES_AND_NEXT_STEPS.md) | **最新实操总控** | **保留（本文档）** | 当前直接照着跑 AutoDL 第一次 RL 的执行手册 |
 | [paper/Agentic_RL_VulRepair_Paper_Summary.md](./paper/Agentic_RL_VulRepair_Paper_Summary.md) | **最新调研** | **保留** | 15 篇漏洞修复 RL 论文全景对比 |
 | [datasets/README.md](./datasets/README.md) & `CWEval_py/UPSTREAM_README.md` | **最新数据说明** | **保留** | 4 个纯 Python 数据集清单与分布统计 |

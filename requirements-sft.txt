@@ -1,0 +1,5 @@
+# Use the BF16 CUDA PyTorch installation from the AutoDL image.
+transformers>=5.3,<6
+peft>=0.18,<1
+accelerate>=1.10,<2
+safetensors>=0.5

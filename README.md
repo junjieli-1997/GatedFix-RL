@@ -1,5 +1,7 @@
 # GatedFix-RL
 
+[AutoDL 环境与进度](./docs/AUTODL_ENV.md) · [当前待办](./docs/TODO.md) · [通过 GitHub 同步到 AutoDL 并启动 SFT](./AUTODL_M05_SFT.md) · PatchEval defaults to `--profile m0.5` (JSON). Select `--profile route1` for pure XML with CWE-targeted ReaL scanning or `--profile m0` for the original baseline.
+
 **Low-cost, iterative multi-turn Agentic RL for vulnerability repair with functionality-gated dual rewards.**
 
 GatedFix-RL trains compact code LLMs (e.g., `Qwen3.5-4B` / `Qwen3-4B`) via LoRA RL (`verl` + Dr. GRPO / DAPO) to repair Python security vulnerabilities using two automated signals—**functional unit tests** and **fast static security analysis (SAST)**—while mitigating additive reward hacking and SAST overoptimization.
@@ -25,16 +27,16 @@ GatedFix-RL trains compact code LLMs (e.g., `Qwen3.5-4B` / `Qwen3-4B`) via LoRA 
 ```text
 GatedFix-RL/
 ├── ROUTE1_CHANGES_AND_NEXT_STEPS.md      # Latest Route 1 upgrades + AutoDL SFT/RL runbook
-├── GatedFix-RL_Feasible_Design.md        # Full experimental design (v2.0)
-├── ITERATION_PLAN.md                     # Iter 0 -> Iter 4 execution roadmap & Go/No-Go gates
-├── IMPLEMENTATION_DETAILS.md             # Module implementation details & benchmark latencies
-├── AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md    # AutoDL + vLLM baseline eval runbook for Qwen3.5-4B
+├── docs/GatedFix-RL_Feasible_Design.md        # Full experimental design (v2.0)
+├── docs/ITERATION_PLAN.md                     # Iter 0 -> Iter 4 execution roadmap & Go/No-Go gates
+├── docs/IMPLEMENTATION_DETAILS.md             # Module implementation details & benchmark latencies
+├── docs/AUTODL_QWEN35_PATCHEVAL_RUNBOOK.md    # AutoDL + vLLM baseline eval runbook for Qwen3.5-4B
 ├── src/gatedfix/
 │   ├── schemas.py                        # Unified task, report, trajectory, and reward schemas
 │   ├── sast_scanner.py                   # Millisecond AST/taint SAST + CWE-targeted ReaL 17-CWE + anti-hack
 │   ├── sandbox.py                        # Zero-Docker subprocess + rlimit functional test sandbox
 │   ├── rewards.py                        # Additive (M2a), Gated+Anti-Hack (M2b), Step-Delta Weights (M3)
-│   ├── env.py                            # Unified pure-XML 5-tool multi-turn repair environment (`git diff`)
+│   ├── env.py                            # Five-tool JSON and XML multi-turn repair environment (`git diff`)
 │   ├── agent.py                          # vLLM/OpenAI-compatible backend (with Qwen3.5 <think> logging)
 │   └── data_prep.py                      # Seed repair tasks, context wrapper, PatchEval Python triage
 ├── scripts/
@@ -46,7 +48,7 @@ GatedFix-RL/
 │   ├── train_iter1_sft_lora.py           # Assistant-masked LoRA SFT + weight merge
 │   └── train_iter2_grpo_lora.py          # Single-GPU Multi-Turn LoRA Dr. GRPO + DAPO + Step-Delta RL
 ├── tests/
-│   └── test_iter0_core.py                # Unit tests (10 tests, stdlib unittest / pytest compatible)
+│   └── test_iter0_core.py                # Core tests (stdlib unittest / pytest compatible)
 ├── paper/
 │   ├── Agentic_RL_VulRepair_Paper_Summary.md  # Survey of 15 RL/Agentic RL vulnerability repair papers
 │   └── download_papers.py                # Script to download referenced arXiv PDFs locally
@@ -68,4 +70,4 @@ python3 -m unittest discover -s tests -v
 python3 scripts/run_iter0_demo.py
 ```
 
-For AutoDL setup, Iter 1 SFT, and Iter 2–3 LoRA RL training (`M2a / M2b / M3`), follow [ROUTE1_CHANGES_AND_NEXT_STEPS.md](./ROUTE1_CHANGES_AND_NEXT_STEPS.md).
+For the JSON pilot, use [the AutoDL guide](./AUTODL_M05_SFT.md) and `scripts/train_sft.py`. For XML data collection, Iter 1 SFT, and Iter 2–3 LoRA RL, follow [the Route 1 guide](./ROUTE1_CHANGES_AND_NEXT_STEPS.md). Keep the two training formats separate.
