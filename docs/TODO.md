@@ -2,7 +2,7 @@
 
 更换 GPU 实例时，先按 [克隆实例与 SSH 切换](./AUTODL_SSH.md) 更新 Mac 别名并核对共享盘与环境。
 
-**下一步是同步代码、检查 PEFT，再用 34 条轨迹做 3 步试训。** 项目、权重和 Conda 环境已经存在。按 [AutoDL 环境与进度](./AUTODL_ENV.md) 使用单张 RTX 6000D 和 `gatedfix`。正式数据已在本地构建，直接使用和可选重建命令见[第 5.1 节](#51-构造或直接使用-m05-数据)。
+**下一步按[第 4 节](#4-现在执行-3-步-lora-试训)关闭 Hub 内核并重跑 3 步试训。** AutoDL 已安装 PEFT 0.22.0，试训数据和分词检查均已通过。第二次试训读取了 723/723 个权重项，随后尝试联网验证可选内核时中断，尚未执行优化步骤。正式数据已在本地构建，使用和重建命令见[第 5.1 节](#51-构造或直接使用-m05-数据)。
 
 本地命令在仓库根目录执行。AutoDL 代码块使用已初始化 Conda 的 Bash。每次完成实验后，将提交号、实际输出目录、依赖变动和结果写回 [环境记录](./AUTODL_ENV.md#4-完成情况与证据)。
 
@@ -10,20 +10,19 @@
 
 - [x] 记录 AutoDL 的模型与项目路径、GPU、Conda 环境和依赖版本。
 - [x] 接入 M0.5 的 JSON 工具协议、旧格式兼容、重复调用反馈和轮次提醒，保留 M0 对照模式。
-- [x] 完成 20 项本地测试和 140 条历史轨迹的[离线回放](../outputs/m05_replay/summary.json)。
+- [x] 完成 21 项本地测试和 140 条历史轨迹的[离线回放](../outputs/m05_replay/summary.json)。
 - [x] 生成 34 条 CWE-502 试训轨迹，共 170 个动作，完成本地数据格式检查。
 
 ## 1. 通过 GitHub 同步
 
 - [x] 整合远端 Route 1（XML）和本地 M0.5（JSON）。本页命令使用 M0.5。Route 1 的采集和训练入口见[单独说明](../ROUTE1_CHANGES_AND_NEXT_STEPS.md)，两套示范数据格式不同。
-- [ ] 推送本地 `main` 后，在 AutoDL 拉取更新。若新生成的文件还未纳入 Git，请先在 Mac 仓库根目录逐项检查并提交本次数据和脚本。已有提交无需重复提交。
+- [ ] 推送本地 `main` 后，在 AutoDL 拉取更新。本次修复涉及训练脚本、回归测试和进度文档。在 Mac 仓库根目录检查后提交。已有提交无需重复提交。
 
 ```bash
 git status -sb
-git add -- data/sft_train.jsonl data/sft_train.report.json scripts/build_sft_train.py \
-  scripts/build_sft_pilot.py tests/test_sft.py docs/TODO.md docs/AUTODL_ENV.md AUTODL_M05_SFT.md
+git add -- scripts/train_sft.py tests/test_sft.py docs/TODO.md docs/AUTODL_ENV.md
 git diff --cached --stat
-git commit -m "Build verified M0.5 JSON training demonstrations from SecCodePLT+"
+git commit -m "Disable Hub kernels for local Qwen SFT and adapter merging"
 git push origin main
 git rev-parse --short HEAD
 ```
@@ -44,7 +43,7 @@ python -m unittest discover -s tests -q
 python scripts/train_sft.py --check-data --data data/sft_pilot_502.jsonl
 ```
 
-预期看到 20 项测试通过、34 条轨迹和 170 个动作。
+预期看到 21 项测试通过、34 条轨迹和 170 个动作。
 
 ## 2. 核对模型和 M0.5 对照
 
@@ -64,14 +63,15 @@ df -h /root/autodl-fs
 
 ## 3. 检查 gatedfix 环境并补齐依赖
 
-- [ ] 直接复用 `gatedfix`。提供的 `pip list` 中未见 PEFT。先查看安装计划，确认无需替换现有 torch、vLLM 和 transformers。当前训练脚本需要 CUDA 和 BF16。
+- [x] 当前实例的 `gatedfix` 已通过清华镜像安装 PEFT 0.22.0，CUDA 和 BF16 检查已通过。可直接进入第 4 节。
+- [ ] 更换环境时，先查看安装计划，确认无需替换现有 torch、vLLM 和 transformers。
 
 ```bash
 conda activate gatedfix
 cd /root/autodl-fs/work/GatedFix-RL
 python -V
 python -c 'import torch; assert torch.cuda.is_available() and torch.cuda.is_bf16_supported(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0))'
-python -m pip install --dry-run -r requirements-sft.txt
+python -m pip install --dry-run -r requirements-sft.txt -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple
 ```
 
 - [ ] 安装缺少的依赖，不加 `-U`。若有依赖冲突，先核对版本。检查通过后把实际 PEFT 版本写回环境记录。
@@ -79,12 +79,14 @@ python -m pip install --dry-run -r requirements-sft.txt
 ```bash
 conda activate gatedfix
 cd /root/autodl-fs/work/GatedFix-RL
-python -m pip install -r requirements-sft.txt
+python -m pip install -r requirements-sft.txt -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple
 python -m pip check
-python -c 'import peft, torch, transformers; from transformers import Qwen3_5ForConditionalGeneration; print(peft.__version__, torch.__version__, transformers.__version__)'
+python -c 'import peft, torch, transformers; from peft import LoraConfig, PeftModel, get_peft_model; from transformers import Qwen3_5ForConditionalGeneration; print(peft.__version__, torch.__version__, transformers.__version__)'
 ```
 
 ## 4. 现在执行 3 步 LoRA 试训
+
+第二次试训在 `/root/autodl-fs/sft-smoke-NqVJ63` 中断。Transformers 读取本地权重后仍尝试联网验证 `kernels-community/activation`。[Transformers 5.25.1 的内核开关](https://github.com/huggingface/transformers/blob/v5.25.1/src/transformers/integrations/hub_kernels.py) 支持 `USE_HUB_KERNELS=0`。下方命令在子 shell 中临时禁用 Hub 内核，旧版训练脚本也可直接重试。新版脚本在训练与合并时都指定了 `use_kernels=False`。无需启用 `trust_remote_code=True`。
 
 - [ ] 在 AutoDL 复制整个代码块。每次创建独立输出目录，日志放在仓库外的数据盘。数据和分词检查通过后才启动训练。
 
@@ -93,6 +95,7 @@ python -c 'import peft, torch, transformers; from transformers import Qwen3_5For
   set -eo pipefail
   cd /root/autodl-fs/work/GatedFix-RL
   conda activate gatedfix
+  export USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
   MODEL=/root/autodl-fs/models/Qwen3.5-4B
   DATA=data/sft_pilot_502.jsonl
   RUN=$(mktemp -d /root/autodl-fs/sft-smoke-XXXXXX)
@@ -111,7 +114,8 @@ python -c 'import peft, torch, transformers; from transformers import Qwen3_5For
 )
 ```
 
-- [ ] 分词输出包含 `Decisions: 170`，日志达到 `step=3`，loss 有限，梯度范数有非零值，两个 adapter 文件都非空。记录终端打印的试训目录。
+- [x] AutoDL 已验证 34 条试训轨迹，分词输出为 `Decisions: 170 longest: 939`。首次目录为 `/root/autodl-fs/sft-smoke-er1G7w`，未进入训练循环。
+- [ ] 重跑后检查日志达到 `step=3`，loss 有限，梯度范数有非零值，两个 adapter 文件都非空。记录新的试训目录。
 可另开终端执行 `watch -n 1 nvidia-smi` 观察显存。试训数据仅覆盖 CWE-502 和固定五步路径，不能据此判断修复率提升。
 
 ## 5. 正式 SFT 和合并 M1
@@ -164,6 +168,7 @@ python scripts/train_sft.py --check-tokenizer --data data/sft_train.jsonl \
   set -eo pipefail
   cd /root/autodl-fs/work/GatedFix-RL
   conda activate gatedfix
+  export USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
   MODEL=/root/autodl-fs/models/Qwen3.5-4B
   DATA=data/sft_train.jsonl
   test -s "$DATA" || { echo "请先准备正式数据 $DATA"; exit 1; }

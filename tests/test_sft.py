@@ -3,10 +3,11 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from train_sft import encode_actions, read_data
+from train_sft import encode_actions, main, read_data
 from build_sft_train import export
 from build_sft_pilot import capability_tests, replacement
 
@@ -27,6 +28,24 @@ class FakeTokenizer:
 
 
 class TestSFT(unittest.TestCase):
+    def test_local_model_load_disables_hub_kernels(self):
+        modules = {name: MagicMock() for name in ("torch", "peft", "transformers")}
+        transformers = modules["transformers"]
+        transformers.AutoTokenizer.from_pretrained.return_value = FakeTokenizer()
+        load = transformers.Qwen3_5ForConditionalGeneration.from_pretrained
+        # Stop at model loading so this regression test needs neither a GPU nor weights.
+        load.side_effect = RuntimeError("reached model loader")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, modules):
+            for mode in (["--train"], ["--merge-adapter", tmp]):
+                argv = ["train_sft.py", "--out", str(Path(tmp) / "out"), "--model", tmp, *mode]
+                with self.subTest(mode=mode[0]), patch.object(sys, "argv", argv):
+                    load.reset_mock()
+                    with patch("train_sft.print"), self.assertRaisesRegex(RuntimeError, "reached model loader"):
+                        main()
+                    load.assert_called_once()
+                    self.assertIs(load.call_args.kwargs["local_files_only"], True)
+                    self.assertIs(load.call_args.kwargs["use_kernels"], False)
+
     def test_pilot_masks_and_cutoff(self):
         episodes = read_data(ROOT / "data/sft_pilot_502.jsonl")
         self.assertEqual(len(episodes), 34)

@@ -109,8 +109,9 @@ def main():
         raise RuntimeError("Use one CUDA GPU with BF16 support")
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
+    # local_files_only covers weights, but Transformers can still fetch Hub kernels.
     model = Qwen3_5ForConditionalGeneration.from_pretrained(
-        args.model, dtype=torch.bfloat16, local_files_only=True, device_map={"": 0})
+        args.model, dtype=torch.bfloat16, local_files_only=True, use_kernels=False, device_map={"": 0})
     if args.merge_adapter:
         merged = PeftModel.from_pretrained(model, str(args.merge_adapter)).merge_and_unload(safe_merge=True)
         merged.save_pretrained(args.out)

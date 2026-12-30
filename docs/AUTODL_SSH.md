@@ -98,9 +98,33 @@ python -c 'import torch; print(torch.__version__, torch.cuda.is_available(), tor
 python -m pip show peft
 ```
 
-## 5. Mac · 从 GitHub 同步并继续 SFT
+## 5. Mac 推送到 GitHub，AutoDL 拉取更新
 
-若新实例已挂载最新代码且提交号与 Mac 一致，可以跳过拉取。登录 AutoDL 和实例访问 GitHub 是两次独立认证。对于使用 SSH 地址的 GitHub 仓库，可在**另一个 Mac 终端**发起一次短连接。仅在信任该实例时使用 `-A`，因为该会话内的远端进程可能借用本地 Agent 的签名能力。参见 [OpenSSH 的 ForwardAgent 说明](https://man.openbsd.org/ssh_config#ForwardAgent)。
+### 5.1 在 Mac 终端推送
+
+确认修改已提交到本地 `main`。推送成功后记下最后一行的提交号。
+
+```bash
+cd ~/Desktop/rl_projects/GatedFix-RL
+git push origin main && git log -1 --oneline
+```
+
+### 5.2 推送成功后，在 AutoDL 终端拉取
+
+确认当前分支是 `main`，并处理好未提交的改动。若用 `ssh -a autodl` 登录且实例需要借用 Mac 的 GitHub 密钥，直接用第 5.3 节代替本步骤。
+
+```bash
+conda activate gatedfix
+cd /root/autodl-fs/work/GatedFix-RL
+git status -sb
+git pull --ff-only origin main && git log -1 --oneline
+```
+
+两端显示的提交号一致，说明同步完成。若提示无法快进，先检查 AutoDL 上的本地提交，避免覆盖实验改动。
+
+### 5.3 可选 · 从 Mac 临时转发 SSH Agent
+
+登录 AutoDL 和实例访问 GitHub 是两次独立认证。对于使用 SSH 地址的 GitHub 仓库，可在**另一个 Mac 终端**发起一次短连接。仅在信任该实例时使用 `-A`，因为该会话内的远端进程可能借用本地 Agent 的签名能力。参见 [OpenSSH 的 ForwardAgent 说明](https://man.openbsd.org/ssh_config#ForwardAgent)。
 
 ```bash
 ssh-add --apple-use-keychain ~/.ssh/id_ed25519_github
@@ -108,13 +132,13 @@ ssh-add -l
 ssh -A autodl 'cd /root/autodl-fs/work/GatedFix-RL && git status -sb && git ls-remote origin refs/heads/main'
 ```
 
-若出现 GitHub 首次连接提示，先比对 [GitHub 官方主机指纹](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)。确认当前分支为 `main`、没有待处理的本地改动，再在 Mac 拉取。该命令执行完就会断开转发。
+若出现 GitHub 首次连接提示，先比对 [GitHub 官方主机指纹](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)。确认 AutoDL 当前分支为 `main`、没有待处理的本地改动，再从 Mac 执行以下命令，让 AutoDL 拉取更新。命令执行完就会断开转发。
 
 ```bash
 ssh -A autodl 'cd /root/autodl-fs/work/GatedFix-RL && git pull --ff-only origin main && git rev-parse --short HEAD'
 ```
 
-回到**新实例终端**检查代码和数据。
+### 5.4 在 AutoDL 终端检查代码和数据
 
 ```bash
 conda activate gatedfix

@@ -14,6 +14,7 @@
 | 基座权重目录 | `/root/autodl-fs/models/Qwen3.5-4B` |
 | 推理服务名 | 手册使用 `Qwen/Qwen3.5-4B`，启动后以 `/v1/models` 为准 |
 | 代码同步 | GitHub 仓库 `junjieli-1997/GatedFix-RL`，本地分支 `main`，远端提交号待核对 |
+| 本次试训容器 | `autodl-container-djwyj4ty9l-6c8dd286`，Python 3.11，环境路径 `/root/miniconda3/envs/gatedfix` |
 | 环境快照来源 | 容器 `autodl-container-6n4ajh571g-f8adde2e` 中的 `gatedfix` 环境。容器名可能随实例变化 |
 
 新终端从这里开始。训练脚本的 `--model` 传本地模型目录，评测脚本的 `--model` 传 vLLM 服务名。旧文档里的临时盘路径不适用于当前实例。所有仓库相对路径均从项目根目录解析。
@@ -68,7 +69,9 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 │           ├── m05_replay/              历史轨迹离线回放
 │           ├── m05_8t/                  计划，8 轮复测
 │           └── m05_5t/                  计划，5 轮对照
-├── sft-smoke-XXXXXX/                    计划，3 步试训
+├── sft-smoke-er1G7w/                    首次试训，缺少 PEFT，未执行训练步
+├── sft-smoke-NqVJ63/                    第二次试训，Hub 内核联网失败
+├── sft-smoke-XXXXXX/                    重跑时创建新目录
 └── sft-m1-XXXXXX/                       计划，正式训练
 ```
 
@@ -81,13 +84,13 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 | PyTorch | torch 2.14.0，torchvision 0.29.2，torchaudio 2.11.1 |
 | 推理 | vllm 0.35.0，triton 3.8.0，flashinfer-python 0.7.6.post1 |
 | 模型与分词 | transformers 5.25.1，tokenizers 0.23.3，huggingface_hub 2.8.0 |
-| 训练与权重 | accelerate 1.16.0，safetensors 0.8.0 |
+| 训练与权重 | peft 0.22.0，accelerate 1.16.0，safetensors 0.8.0 |
 | GPU 相关 Python 包 | cuda-toolkit 13.0.3.0，nvidia-cuda-runtime 13.0.96，nvidia-cudnn-cu13 9.24.0.43 |
 | 数据与接口 | numpy 2.3.5，openai 3.74.1，pip 26.2.2 |
 
-**试训前先确认 PEFT。** 提供的清单中未见 `peft`，训练和合并需要它。[requirements-sft.txt](../requirements-sft.txt) 中其他三项的版本范围已满足。按 [TODO 第 3 节](./TODO.md#3-检查-gatedfix-环境并补齐依赖) 检查并补齐，保留现有 PyTorch 和 vLLM 环境。清单中也未见 `pyarrow` 和 `modelscope`。直接用现成 JSONL 和本地权重试训时，无需重建 Parquet 数据或重新下载模型。
+**2026-12-30 依赖变更。** 当前试训容器已通过清华镜像安装 PEFT 0.22.0，后续日志确认导入成功。安装日志显示 torch 2.14.0、transformers 5.25.1 和 kernels 0.19.3 已存在。若重建环境，见 [TODO 第 3 节](./TODO.md#3-检查-gatedfix-环境并补齐依赖)。使用现成 JSONL 和本地权重时无需重建 Parquet 数据或重新下载模型。
 
-Python 版本、驱动版本、显存总量、PyTorch 编译使用的 CUDA 版本和 BF16 支持情况需在当前实例实测。不能从 pip 包版本推断这些值。可用下列只读命令核对。
+第二次试训已通过脚本的 CUDA 和 BF16 检查。驱动版本、显存总量和 PyTorch 编译使用的 CUDA 版本仍待实测。可用下列只读命令核对。
 
 ```bash
 conda activate gatedfix
@@ -117,10 +120,12 @@ python -m pip check
 |---|---|---|
 | 实例与模型 | 用户已确认 | 1 张 RTX 6000D，环境和两个绝对路径见第 1 节 |
 | M0 片段评测 | 已有结果 | [NoThink](../outputs/m0_qwen35_4b_nothink/eval_summary.json) 和 [Think](../outputs/m0_qwen35_4b_think/eval_summary.json) 各 70 题。按提交、非空补丁、语法通过统计分别为 15 和 16 题 |
-| M0.5 工程与本地验证 | 已完成 | 20 项测试通过。[离线回放](../outputs/m05_replay/summary.json) 覆盖 140 条轨迹。145 次历史解析错误中恢复 78 次，67 次编辑通过语法检查，另有 1 次旧调用被拒绝 |
+| M0.5 工程与本地验证 | 已完成 | 21 项测试通过。[离线回放](../outputs/m05_replay/summary.json) 覆盖 140 条轨迹。145 次历史解析错误中恢复 78 次，67 次编辑通过语法检查，另有 1 次旧调用被拒绝 |
 | SFT 试训数据 | 本地已生成 | [34 条 CWE-502 轨迹](../data/sft_pilot_502.jsonl)，共 170 个动作，仅用于验证训练流程 |
 | AutoDL 同步、M0.5 新推理 | 待确认 | 记录 Git 提交号及 8 轮、5 轮的 eval_summary.json。离线回放无法给出新推理提交率 |
-| 分词和 3 步 LoRA 试训 | 待确认 | 检查 PEFT、170 个动作的分词、训练日志和 adapter 文件 |
+| 试训数据和分词 | 2026-12-30 AutoDL 已通过 | 34 条轨迹，170 个动作，最长 939 tokens，低于上限 6144。正式数据尚未在 AutoDL 核验分词 |
+| 3 步 LoRA 试训 | 2026-12-30 首次尝试中断 | 用户提供的日志显示 `/root/autodl-fs/sft-smoke-er1G7w` 在导入 `peft` 时失败，未加载模型权重，未执行优化步骤。随后已补装 PEFT 0.22.0 |
+| 3 步 LoRA 试训 | 2026-12-30 第二次尝试中断 | `/root/autodl-fs/sft-smoke-NqVJ63` 已读取 723/723 个权重项。验证 `kernels-community/activation` 时网络不可达，未执行优化步骤。按 [TODO 第 4 节](./TODO.md#4-现在执行-3-步-lora-试训) 禁用 Hub 内核重试，待确认 step=3 和 adapter 文件 |
 | M0.5 训练数据 | 2026-12-30 本地已构建 | [419 条轨迹](../data/sft_train.jsonl)，12 个 CWE 类别、1,853 个动作。已核验参考补丁和功能测试，未用动态安全用例。[构建报告](../data/sft_train.report.json) |
 | 正式 SFT 与验证 | 待完成 | AutoDL 同步后先检查真实分词长度，再训练并评测留出集及全仓库修复率 |
 
@@ -128,7 +133,7 @@ python -m pip check
 
 ## 5. 完整 pip list 快照
 
-以下为用户提供的 2026-12-28 清单，保留原包名与版本。可在激活 `gatedfix` 后运行 `python -m pip list --format=columns` 更新。安装 PEFT 后请记录新版本和日期。此清单用于比对环境，不作为批量安装命令。
+以下为用户提供的 2026-12-28 清单，保留原包名与版本。可在激活 `gatedfix` 后运行 `python -m pip list --format=columns` 更新。该快照早于 PEFT 安装，后续变更见第 3 节。此清单用于比对环境，不作为批量安装命令。
 
 <details>
 <summary>展开完整依赖列表</summary>
