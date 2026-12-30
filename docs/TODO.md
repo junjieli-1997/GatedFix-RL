@@ -1,5 +1,7 @@
 # M0.5 与 SFT 待办
 
+更换 GPU 实例时，先按 [克隆实例与 SSH 切换](./AUTODL_SSH.md) 更新 Mac 别名并核对共享盘与环境。
+
 **下一步是同步代码、检查 PEFT，再用 34 条轨迹做 3 步试训。** 项目、权重和 Conda 环境已经存在。按 [AutoDL 环境与进度](./AUTODL_ENV.md) 使用单张 RTX 6000D 和 `gatedfix`。正式数据 `data/sft_train.jsonl` 尚未生成，先执行第 1–4 节。
 
 本地命令在仓库根目录执行。AutoDL 代码块使用已初始化 Conda 的 Bash。每次完成实验后，将提交号、实际输出目录、依赖变动和结果写回 [环境记录](./AUTODL_ENV.md#4-完成情况与证据)。
