@@ -54,7 +54,7 @@ python scripts/eval_qwen35_patcheval.py --profile m0.5 --snippet-only \
 
 可选重建命令为 `python -m pip install pyarrow` 和 `python scripts/build_sft_pilot.py --cwe 502 --out data/rebuilt.jsonl`。仅在隔离、无密钥的环境运行已审查过的数据，生成器会执行数据集代码。训练使用现成 JSONL 时无需执行此步骤。
 
-正式训练另备 300–500 条多样化、通过验证的训练轨迹。覆盖不同 CWE、文件布局、工具组合及长度，补充 search 和纠错示范。先划分任务、去重、审查功能测试和参考修复。禁止使用 PatchEval、SecCodePLT+ test、sft_test 或安全测试内容作为示范。现有生成器仅支持部分 SecCodePLT+ 数据，其他来源需先转换并独立验真。训练脚本检查格式和来源标签，无法替代样本验真。另在固定 SecCodePLT+ 留出集上建立 5 轮 M0.5 的 Func-Sec@1 基线。
+本地已构建 [419 条 M0.5 训练轨迹](./data/sft_train.jsonl)，覆盖 12 类 CWE。试训的 34 条任务已包含在内。先同步到 AutoDL，按 [TODO 第 5.1 节](./docs/TODO.md#51-构造或直接使用-m05-数据) 核对数据、分词和可选重建步骤。当前训练数据使用单文件参考修复，后续可补充长上下文和纠错示范。请独立评测 SecCodePLT+ 留出集的 Func-Sec@1。
 
 正式数据就绪后，执行 [TODO 第 5 节的训练和合并命令](./docs/TODO.md#5-正式-sft-和合并-m1)。梯度累积以动作决策为单位，LoRA 只覆盖文本解码器线性层，alpha 为 rank 的两倍。
 

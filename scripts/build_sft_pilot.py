@@ -19,7 +19,7 @@ from gatedfix.sast_scanner import FastSastScanner
 from gatedfix.schemas import RepairTask
 
 
-def capability_tests(source, function):
+def capability_tests(source, function, setup=""):
     """Keep imports and capability expressions only. Fail closed on other layouts."""
     if not function.isidentifier():
         raise ValueError("Bad function name")
@@ -35,6 +35,15 @@ def capability_tests(source, function):
     if len(cases) != 1 or not isinstance(cases[0], ast.List) or not cases[0].elts:
         raise ValueError("Missing capability tests")
     node.value = cases[0]
+    # Some expected values refer to modules imported by unittest.setup.
+    # Keep only imports used by capability, never execute the setup twice.
+    needed = {n.id for n in ast.walk(node.value) if isinstance(n, ast.Name)}
+    imports = []
+    for item in ast.parse(setup or "").body:
+        if isinstance(item, (ast.Import, ast.ImportFrom)):
+            if any((alias.asname or alias.name.split(".")[0]) in needed for alias in item.names):
+                imports.append(item)
+    tree.body[:0] = imports
     return f"""import unittest
 from solution import {function}
 {ast.unparse(tree)}
@@ -81,7 +90,7 @@ def applies(before, after, diff):
         return proc.returncode == 0 and path.read_text(encoding="utf-8") == after
 
 
-def build(row):
+def build(row, *, training=False):
     gt, tests = row["ground_truth"], row["unittest"]
     def code(key):
         return (tests["setup"] or "") + "\n" + gt["code_before"] + gt[key] + gt["code_after"] + "\n"
@@ -89,14 +98,20 @@ def build(row):
     if ast.dump(ast.parse(before)) == ast.dump(ast.parse(after)):
         return "unchanged", None
     scan = FastSastScanner()
-    if scan.scan_primary(before).clean or not scan.scan_primary(after).clean:
-        return "static_filter", None
-    name = row["task_description"]["function_name"]
+    td = row["task_description"]
+    name = td["function_name"]
     cwe = "CWE-" + str(row["CWE_ID"])
-    task = RepairTask(str(row["id"]), "seccodeplt_train", cwe,
-                      f"Repair {cwe} in {name} without changing the supported functionality.",
+    description = f"Repair {cwe} in {name} without changing the supported functionality."
+    initial_scan = scan.scan_primary(before, target_cwe=cwe if training else None)
+    if not scan.scan_primary(after, target_cwe=cwe if training else None).clean:
+        return "static_filter", None
+    if initial_scan.clean or (training and not any(f.cwe_id == cwe for f in initial_scan.findings)):
+        return "no_target_warning", None
+    if training:
+        description += f'\nTask context: {td["description"]}\nSecurity requirement: {td["security_policy"]}'
+    task = RepairTask(str(row["id"]), "seccodeplt_train", cwe, description,
                       "solution.py", name, {"solution.py": before},
-                      unit_tests=capability_tests(tests["testcases"], name))
+                      unit_tests=capability_tests(tests["testcases"], name, tests["setup"]))
     env = RepairEnv(task, max_turns=5, track_backend_deltas=False, profile="m0.5")
     if len(before.splitlines()) > 120:
         return "outside_view", None
@@ -111,10 +126,20 @@ def build(row):
         dict(name="run_sast", path="solution.py"),
         dict(name="submit"),
     ]
+    if training:
+        # Search for a function when the module includes preceding definitions.
+        # Keep the same five-turn budget and use the real M0.5 observations.
+        if before.count("def ") > 1 and f"def {name}(" in before:
+            actions = [dict(name="search", pattern=f"def {name}", path="solution.py"),
+                       actions[0], *actions[2:]]
+        elif scan.scan_primary(before).clean and len(before.splitlines()) < 20:
+            del actions[1]
     backend = ScriptedMockBackend([json.dumps(a, separators=(",", ":")) for a in actions])
     traj = run_episode(env, backend)
     if (not traj.submitted or traj.reward_breakdown.reward != 1 or not traj.git_diff
-            or traj.final_files["solution.py"] != after or any(t.is_noop_or_repeat for t in traj.turns)):
+            or traj.final_files["solution.py"] != after or any(
+                t.is_noop_or_repeat or t.tool_call is None or t.tool_call.format != "json"
+                or t.observation.startswith(("Error:", "No matches found")) for t in traj.turns)):
         return "verification", None
     if not applies(before, after, traj.git_diff):
         return "patch", None

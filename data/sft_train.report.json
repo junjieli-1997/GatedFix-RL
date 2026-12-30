@@ -1,0 +1,33 @@
+{
+  "source": "SecCodePLT+ train",
+  "candidates": 655,
+  "heldout_ids": 164,
+  "accepted": 419,
+  "rejected": {
+    "static_filter": 38,
+    "outside_reviewed_categories": 185,
+    "verification": 10,
+    "initial_tests": 1,
+    "no_target_warning": 1,
+    "duplicate_code": 1
+  },
+  "by_cwe": {
+    "CWE-918": 36,
+    "CWE-347": 38,
+    "CWE-863": 33,
+    "CWE-352": 9,
+    "CWE-770": 39,
+    "CWE-502": 34,
+    "CWE-79": 40,
+    "CWE-862": 38,
+    "CWE-74": 50,
+    "CWE-601": 44,
+    "CWE-327": 33,
+    "CWE-915": 25
+  },
+  "paths": {
+    "search view edit run_sast submit": 78,
+    "view run_sast edit run_sast submit": 99,
+    "view edit run_sast submit": 242
+  }
+}

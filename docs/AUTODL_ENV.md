@@ -1,6 +1,6 @@
 # AutoDL 环境、目录与实验进度
 
-更新于 2026-12-28。写训练脚本、评测命令和实验报告前，先核对本页。路径、显卡和文末的 `pip list` 来自用户提供的 AutoDL 信息。实验进度依据本地仓库中的代码、测试和输出记录。当前未直接登录远端核验。
+更新于 2026-12-30。写训练脚本、评测命令和实验报告前，先核对本页。路径、显卡和文末的 `pip list` 来自用户提供的 AutoDL 信息。实验进度依据本地仓库中的代码、测试和输出记录。当前未直接登录远端核验。
 
 [克隆实例与 SSH 切换](./AUTODL_SSH.md) · [下一步与 SFT 命令](./TODO.md) · [M0.5 推理操作手册](../AUTODL_M05_SFT.md)
 
@@ -49,6 +49,7 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 │       │   ├── eval_qwen35_patcheval.py
 │       │   ├── replay_m05.py
 │       │   ├── build_sft_pilot.py
+│       │   ├── build_sft_train.py           M0.5 参考修复轨迹生成器
 │       │   ├── build_real_repair_dataset.py
 │       │   ├── collect_sft_trajectories.py  Route 1 XML
 │       │   ├── train_iter1_sft_lora.py      Route 1 XML
@@ -57,7 +58,8 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 │       ├── data/
 │       │   ├── iter0_seed_tasks.jsonl
 │       │   ├── sft_pilot_502.jsonl      34 条试训轨迹
-│       │   └── sft_train.jsonl          计划，正式训练数据
+│       │   ├── sft_train.jsonl          本地已构建 419 条轨迹
+│       │   └── sft_train.report.json    类别、工具路径与淘汰统计
 │       ├── datasets/                    SecCodePLT+、SafeSQL、CWEval、PatchEval
 │       ├── tests/                       本地单元测试
 │       └── outputs/
@@ -115,11 +117,12 @@ python -m pip check
 |---|---|---|
 | 实例与模型 | 用户已确认 | 1 张 RTX 6000D，环境和两个绝对路径见第 1 节 |
 | M0 片段评测 | 已有结果 | [NoThink](../outputs/m0_qwen35_4b_nothink/eval_summary.json) 和 [Think](../outputs/m0_qwen35_4b_think/eval_summary.json) 各 70 题。按提交、非空补丁、语法通过统计分别为 15 和 16 题 |
-| M0.5 工程与本地验证 | 已完成 | 19 项测试通过。[离线回放](../outputs/m05_replay/summary.json) 覆盖 140 条轨迹。145 次历史解析错误中恢复 78 次，67 次编辑通过语法检查，另有 1 次旧调用被拒绝 |
+| M0.5 工程与本地验证 | 已完成 | 20 项测试通过。[离线回放](../outputs/m05_replay/summary.json) 覆盖 140 条轨迹。145 次历史解析错误中恢复 78 次，67 次编辑通过语法检查，另有 1 次旧调用被拒绝 |
 | SFT 试训数据 | 本地已生成 | [34 条 CWE-502 轨迹](../data/sft_pilot_502.jsonl)，共 170 个动作，仅用于验证训练流程 |
 | AutoDL 同步、M0.5 新推理 | 待确认 | 记录 Git 提交号及 8 轮、5 轮的 eval_summary.json。离线回放无法给出新推理提交率 |
 | 分词和 3 步 LoRA 试训 | 待确认 | 检查 PEFT、170 个动作的分词、训练日志和 adapter 文件 |
-| 正式 SFT 与验证 | 待完成 | 本地尚无正式训练 JSONL。扩充到 300–500 条多类别轨迹，评测留出集及全仓库修复率 |
+| M0.5 训练数据 | 2026-12-30 本地已构建 | [419 条轨迹](../data/sft_train.jsonl)，12 个 CWE 类别、1,853 个动作。已核验参考补丁和功能测试，未用动态安全用例。[构建报告](../data/sft_train.report.json) |
+| 正式 SFT 与验证 | 待完成 | AutoDL 同步后先检查真实分词长度，再训练并评测留出集及全仓库修复率 |
 
 每次切换实例或更新依赖后重新核对前三节并刷新附录。每次完成实验后更新此表和 [TODO](./TODO.md)，记录日期、提交号、模型版本、命令参数、数据文件、输出目录及关键指标。未见实验产物时保留「待确认」。
 

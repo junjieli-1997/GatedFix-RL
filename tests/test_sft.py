@@ -7,6 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from train_sft import encode_actions, read_data
+from build_sft_train import export
 from build_sft_pilot import capability_tests, replacement
 
 
@@ -47,6 +48,24 @@ class TestSFT(unittest.TestCase):
                 read_data(path)
         tests = capability_tests('testcases={"capability":[({},1)],"safety":[secret()]}', "example")
         self.assertNotIn("secret", tests)
+        code = capability_tests('testcases={"capability":[({},json.dumps(1))],"safety":[secret()]}',
+                                "example", "import json\nimport os\nunused = secret()")
+        self.assertIn("import json", code)
+        self.assertNotIn("import os", code)
+        self.assertNotIn("secret", code)
+
+    def test_train_export_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "train.jsonl"
+            rows = [{"id": "one", "CWE_ID": "79"}]
+            for inputs, excluded in [(rows, {"one"}), (rows * 2, {"test"}), (rows, set())]:
+                with self.assertRaises(ValueError):
+                    export(inputs, excluded, path)
+            self.assertFalse(path.exists())
+            path.write_text("preserve")
+            with self.assertRaises(FileExistsError):
+                export(rows, {"test"}, path)
+            self.assertEqual(path.read_text(), "preserve")
 
     def test_replacement(self):
         for a, b in [("a\nb\nb\n", "a\nc\nb\n"), ("a\n", "b\na\n"), ("a\nb\n", "a\n")]:

@@ -2,7 +2,7 @@
 
 更换 GPU 实例时，先按 [克隆实例与 SSH 切换](./AUTODL_SSH.md) 更新 Mac 别名并核对共享盘与环境。
 
-**下一步是同步代码、检查 PEFT，再用 34 条轨迹做 3 步试训。** 项目、权重和 Conda 环境已经存在。按 [AutoDL 环境与进度](./AUTODL_ENV.md) 使用单张 RTX 6000D 和 `gatedfix`。正式数据 `data/sft_train.jsonl` 尚未生成，先执行第 1–4 节。
+**下一步是同步代码、检查 PEFT，再用 34 条轨迹做 3 步试训。** 项目、权重和 Conda 环境已经存在。按 [AutoDL 环境与进度](./AUTODL_ENV.md) 使用单张 RTX 6000D 和 `gatedfix`。正式数据已在本地构建，直接使用和可选重建命令见[第 5.1 节](#51-构造或直接使用-m05-数据)。
 
 本地命令在仓库根目录执行。AutoDL 代码块使用已初始化 Conda 的 Bash。每次完成实验后，将提交号、实际输出目录、依赖变动和结果写回 [环境记录](./AUTODL_ENV.md#4-完成情况与证据)。
 
@@ -10,16 +10,20 @@
 
 - [x] 记录 AutoDL 的模型与项目路径、GPU、Conda 环境和依赖版本。
 - [x] 接入 M0.5 的 JSON 工具协议、旧格式兼容、重复调用反馈和轮次提醒，保留 M0 对照模式。
-- [x] 完成 19 项本地测试和 140 条历史轨迹的[离线回放](../outputs/m05_replay/summary.json)。
+- [x] 完成 20 项本地测试和 140 条历史轨迹的[离线回放](../outputs/m05_replay/summary.json)。
 - [x] 生成 34 条 CWE-502 试训轨迹，共 170 个动作，完成本地数据格式检查。
 
 ## 1. 通过 GitHub 同步
 
 - [x] 整合远端 Route 1（XML）和本地 M0.5（JSON）。本页命令使用 M0.5。Route 1 的采集和训练入口见[单独说明](../ROUTE1_CHANGES_AND_NEXT_STEPS.md)，两套示范数据格式不同。
-- [ ] 推送本地 `main` 后，在 AutoDL 拉取更新。已有提交无需重复提交。
+- [ ] 推送本地 `main` 后，在 AutoDL 拉取更新。若新生成的文件还未纳入 Git，请先在 Mac 仓库根目录逐项检查并提交本次数据和脚本。已有提交无需重复提交。
 
 ```bash
 git status -sb
+git add -- data/sft_train.jsonl data/sft_train.report.json scripts/build_sft_train.py \
+  scripts/build_sft_pilot.py tests/test_sft.py docs/TODO.md docs/AUTODL_ENV.md AUTODL_M05_SFT.md
+git diff --cached --stat
+git commit -m "Build verified M0.5 JSON training demonstrations from SecCodePLT+"
 git push origin main
 git rev-parse --short HEAD
 ```
@@ -40,7 +44,7 @@ python -m unittest discover -s tests -q
 python scripts/train_sft.py --check-data --data data/sft_pilot_502.jsonl
 ```
 
-预期看到 19 项测试通过、34 条轨迹和 170 个动作。
+预期看到 20 项测试通过、34 条轨迹和 170 个动作。
 
 ## 2. 核对模型和 M0.5 对照
 
@@ -112,7 +116,46 @@ python -c 'import peft, torch, transformers; from transformers import Qwen3_5For
 
 ## 5. 正式 SFT 和合并 M1
 
-- [ ] 准备 300–500 条验证过的多类别轨迹，补充 search 和纠错示范。将文件放到 AutoDL 仓库的 `data/sft_train.jsonl`，结构参照 [试训 JSONL](../data/sft_pilot_502.jsonl)。保持 SecCodePLT+ 留出集与 PatchEval 隔离。当前生成器只支持部分 SecCodePLT+ 样本。
+### 5.1 构造或直接使用 M0.5 数据
+
+- [x] 本地已生成 [data/sft_train.jsonl](../data/sft_train.jsonl)，包含 419 条轨迹、1,853 个动作、12 类 CWE。样本筛选结果和工具路径分布见 [构建报告](../data/sft_train.report.json)。
+- [ ] 训练前抽查各类别的描述、局部修改和观察，确认真实分词长度。首版使用单文件参考补丁，后续可以补充长上下文、多次编辑和纠错示范。
+
+**直接使用。** 将数据、报告和构建脚本一起提交到 GitHub。在 AutoDL 同步该提交后，执行以下检查。无需安装 PyArrow、启动 vLLM 或调用教师 API。
+
+```bash
+conda activate gatedfix
+cd /root/autodl-fs/work/GatedFix-RL
+cat data/sft_train.report.json
+python scripts/train_sft.py --check-data --data data/sft_train.jsonl
+python scripts/train_sft.py --check-tokenizer --data data/sft_train.jsonl \
+  --model /root/autodl-fs/models/Qwen3.5-4B --max-length 6144
+```
+
+**可选重建。** 在隔离且无密钥的 CPU 环境中运行。生成器会执行数据集里的 Python 代码和功能用例。仓库的轻量子进程只提供资源限制。以下命令使用新目录，不覆盖已验证的文件。重建数量可能随 Python 和可选依赖变化。
+
+```bash
+(
+  set -eo pipefail
+  conda activate gatedfix
+  cd /root/autodl-fs/work/GatedFix-RL
+  python -m pip install pyarrow
+  BUILD=$(mktemp -d data/rebuild-XXXXXX)
+  python scripts/build_sft_train.py --out "$BUILD/sft_train.jsonl"
+  cat "$BUILD/sft_train.report.json"
+  python scripts/train_sft.py --check-data --data "$BUILD/sft_train.jsonl"
+)
+```
+
+构建流程如下。
+
+1. 从 SecCodePLT+ 的 `train.parquet` 读取原始任务、代码片段、参考修复和功能用例。只读取 `test.parquet` 的 ID 做隔离。试训的 34 条已包含在正式数据中，不要再次拼接。排除 PatchEval、验证集和动态安全测试。
+2. 在 12 个候选 CWE 类别内，按任务 CWE 调用 ReaL 辅助筛选，要求原始代码命中目标告警、参考修复后扫描通过。此筛选在离线构建阶段执行。模型收到的工具观察来自 M0.5 环境，可能显示零告警。
+3. 原始功能测试需通过。将参考差异转换成能唯一匹配原文的 JSON 编辑，在 `RepairEnv` 回放 4–5 个动作。要求最终功能测试通过、门控奖励为 1、提交非空、补丁能重新应用并精确还原参考代码。按任务 ID 和原始代码 AST 去重。
+4. 每行是一条完整轨迹，包含 `task_id`、`source`、`cwe`、`profile`、`messages`。训练时每个动作单独监督。Route 1 的 `collect_sft_trajectories.py` 生成 XML，不能直接改名交给 `train_sft.py`。
+
+### 5.2 训练和合并
+
 - [ ] 在 SecCodePLT+ 留出集上记录 5 轮 M0.5 的 Func-Sec@1。
 - [ ] 数据就绪后执行下面的命令。正式训练从原始基座开始，使用 rank 64、2 个 epoch，每 16 个动作更新一次。训练成功后自动加载 adapter 并合并权重。提前为合并模型留出磁盘空间。
 
