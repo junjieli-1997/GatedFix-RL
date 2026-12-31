@@ -5,17 +5,12 @@ cd "$(dirname "$0")/.."
 export CUDA_VISIBLE_DEVICES=0 USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
 ROOT=/root/autodl-fs
 OUT="$ROOT/runs/func-sec-164-akvaQe"
-PORT=8000
-URL="http://127.0.0.1:$PORT/v1"
+export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
 command -v curl >/dev/null
 command -v vllm >/dev/null
 test "$(findmnt -n -o FSTYPE -T "$ROOT")" = fuse.autofs || { echo "Check shared disk"; exit 1; }
 mkdir -p "$OUT"
 python scripts/eval_func_sec.py check
-if curl -fsS --max-time 3 "$URL/models" >/dev/null 2>&1; then
-  echo "Stop the existing vLLM server on port $PORT before running this pair."
-  exit 1
-fi
 nvidia-smi
 python -c 'import torch; free,total=torch.cuda.mem_get_info(); assert free >= total*0.85, "Free the GPU before starting vLLM"'
 for path in "$ROOT/models/M1-akvaQe" "$ROOT/models/Qwen3.5-4B"; do
@@ -36,20 +31,31 @@ trap stop_server EXIT
 trap 'exit 130' INT TERM
 run_model() {
   local role=$1 path=$2 model=$3 log="$OUT/$1.vllm.log"
-  echo "Loading $model from $path. See $log"
-  vllm serve "$path" --served-model-name "$model" --host 127.0.0.1 --port "$PORT" \
+  # Ask the OS for a free loopback port for each service. A failed HTTP
+  # probe on an old vLLM server does not mean its socket has been released.
+  local port url
+  port=$(python -c 'import socket
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    print(s.getsockname()[1])')
+  url="http://127.0.0.1:$port/v1"
+  echo "Loading $model from $path at $url. See $log"
+  vllm serve "$path" --served-model-name "$model" --host 127.0.0.1 --port "$port" \
     --dtype bfloat16 --max-model-len 24576 --gpu-memory-utilization 0.85 \
     --reasoning-parser qwen3 >>"$log" 2>&1 &
   server=$!
   local deadline=$((SECONDS + 900))
-  until curl -fsS --max-time 3 "$URL/models" >/dev/null 2>&1; do
+  while true; do
     if ! kill -0 "$server" 2>/dev/null || (( SECONDS >= deadline )); then
       tail -n 30 "$log"
       exit 1
     fi
+    if curl -fsS --max-time 3 "$url/models" >/dev/null 2>&1; then
+      break
+    fi
     sleep 5
   done
-  python -u scripts/eval_func_sec.py infer --role "$role" --out "$OUT"
+  python -u scripts/eval_func_sec.py infer --role "$role" --base-url "$url" --out "$OUT"
   stop_server
 }
 
