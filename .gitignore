@@ -24,3 +24,6 @@ models/
 checkpoints/
 paper/*.pdf
 patcheval_py_repos/
+
+# Held-out predictions and temporary grader checkpoints stay local.
+outputs/func_sec_164_akvaQe/

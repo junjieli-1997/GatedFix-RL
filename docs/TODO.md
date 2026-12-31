@@ -4,7 +4,47 @@
 
 更换 GPU 实例时，先按 [克隆实例与 SSH 切换](./AUTODL_SSH.md) 更新 Mac 别名并核对共享盘与环境。
 
-**2026-12-31 正式 SFT、LoRA 备份、合并和五轮片段对照已完成。** [M1 有效提交 50/70，基线 31/70](./M1_5T_ANALYSIS.md)。下一步同步 GitHub，并在独立验证集核验功能与安全性。训练目录为 `/root/autodl-tmp/sft-m1-akvaQe`。合并权重路径读取该目录中的 `merged_paths.txt` 最后一行。
+**2026-12-31 正式 SFT、LoRA 备份、合并和五轮片段对照已完成。** [M1 有效提交 50/70，基线 31/70](./M1_5T_ANALYSIS.md)。训练目录为 `/root/autodl-tmp/sft-m1-akvaQe`。合并权重路径读取该目录中的 `merged_paths.txt` 最后一行。
+
+**当前任务**按 [SecCodePLT+ 独立评测手册](./FUNC_SEC_164.md)生成 M0.5 和 M1 的 164 题预测，分别计算 Func@1 和 Func-Sec@1。
+
+## M1 评测后的五步检查
+
+1. [x] 共享盘 `/root/autodl-fs/models/M1-akvaQe/` 已有 8.5G。用户确认 `rsync -rlnci` 校验无差异并输出 `BACKUP_OK`。
+2. [x] AutoDL 已安装 pyarrow 27.0.0。SecCodePLT+ 的 164 个留出 ID 与原始训练集 655 个 ID、SFT 集 419 个 ID 分别无交集。功能与安全联合评测仍待运行。
+3. [x] 在 AutoDL 分别回放 `outputs/m05_5t` 和 `outputs/m1_5t`，两组均无工具反馈差异。
+4. [x] 2026-12-31 15:30，GPU、BF16、依赖和 GRPO 命令行入口检查通过。[环境记录](./AUTODL_ENV.md#3-关键依赖与待核实项)中可用显存为 14.42 GiB，vLLM 仍在运行。尚未实际加载 GRPO 模型。
+5. [ ] 试训前核对协议。`f110e5d` 的 GRPO 脚本固定使用 Route 1 XML，M1 的训练和评测使用 M0.5 JSON。`--no-thinking` 只控制思考模式。先适配并验证协议，再启动 M1 的 GRPO 试训。
+
+**第 4 步复查。** 在 AutoDL 的 `gatedfix` 环境中运行。准备试训时，先确认推理评测已结束，在启动 vLLM 的终端按 Ctrl+C 正常退出服务，再用 `nvidia-smi` 确认显存已释放。以下检查无需退出服务。
+
+```bash
+cd /root/autodl-fs/work/GatedFix-RL
+nvidia-smi
+df -hT /root/autodl-fs /root/autodl-tmp
+python -m pip check
+python -c 'import torch, transformers, peft, accelerate, pyarrow; print(torch.__version__, transformers.__version__, peft.__version__, accelerate.__version__, pyarrow.__version__); print("CUDA", torch.version.cuda, "available", torch.cuda.is_available()); print("BF16", torch.cuda.is_available() and torch.cuda.is_bf16_supported())'
+wc -l data/*.jsonl
+python scripts/train_iter2_grpo_lora.py --help >/dev/null && echo GRPO_CLI_OK
+```
+
+**第 1 步只读校验。** 确认复制进程已结束。下面的命令会读取两份约 8.5 GB 的模型，不写入文件。只有出现 `BACKUP_OK` 才表示源目录中的文件都已匹配。
+
+```bash
+(
+  set -e
+  SRC=/root/autodl-tmp/merged-KLBDGi/M1
+  DST=/root/autodl-fs/models/M1-akvaQe
+  test "$(findmnt -n -o FSTYPE -T /root/autodl-fs)" = fuse.autofs
+  for name in model.safetensors config.json preprocessor_config.json tokenizer.json; do
+    test -s "$SRC/$name" || { echo "源文件缺失或为空 $SRC/$name"; exit 1; }
+  done
+  echo "正在校验 M1 备份，读取文件可能需要几分钟"
+  CHECK=$(rsync -rlnci "$SRC/" "$DST/")
+  test -z "$CHECK" || { printf '%s\n' "$CHECK"; exit 1; }
+  echo "BACKUP_OK $DST"
+)
+```
 
 本地命令在仓库根目录执行。AutoDL 代码块使用已初始化 Conda 的 Bash。每次完成实验后，将提交号、实际输出目录、依赖变动和结果写回 [环境记录](./AUTODL_ENV.md#4-完成情况与证据)。
 
@@ -19,7 +59,7 @@
 
 ## 1. 通过 GitHub 同步
 
-- [ ] 本次 AutoDL 只有 8 个未跟踪的评测文件，按[同步指南 A 到 C](./GIT_SYNC.md#本次-m1-同步)由 Mac 统一提交，AutoDL 核对原件并快进。完成前跳过下方日常拉取命令。
+- [x] 本次 8 个评测文件已随 `f110e5d` 同步到 AutoDL。保留[同步指南 A 到 C](./GIT_SYNC.md#本次-m1-同步)供以后遇到同名未跟踪文件时参考。
 
 - [x] 整合远端 Route 1（XML）和本地 M0.5（JSON）。本页命令使用 M0.5。Route 1 的采集和训练入口见[单独说明](../ROUTE1_CHANGES_AND_NEXT_STEPS.md)，两套示范数据格式不同。
 - [x] 正式数据和关闭 Hub 内核的脚本改动已纳入本地 `main` 和 `origin/main`（`7567788`）。在 Mac 核对当前提交时运行以下命令。
@@ -29,7 +69,7 @@ git status -sb
 git rev-parse --short HEAD
 ```
 
-- [ ] 确认两端提交号一致，并在 AutoDL 检查单元测试和试训数据。
+- [x] 两端已对齐到 `f110e5d`，AutoDL 通过 22 项单元测试，试训数据为 34 条轨迹。
 
 ### AutoDL 同步代码
 
@@ -45,7 +85,7 @@ python -m unittest discover -s tests -q
 python scripts/train_sft.py --check-data --data data/sft_pilot_502.jsonl
 ```
 
-预期看到 22 项测试通过、34 条轨迹和 170 个动作。
+预期看到单元测试通过、34 条轨迹和 170 个动作。
 
 ## 2. 核对模型和 M0.5 对照
 
@@ -201,7 +241,7 @@ python scripts/train_sft.py --check-tokenizer --data data/sft_train.jsonl \
 
 ### 5.2 训练和合并
 
-- [ ] 对照评测需在 SecCodePLT+ 留出集上记录 5 轮 M0.5 的 Func-Sec@1。第 2 节的 PatchEval 片段评测仅用于比较提交情况，当前仓库尚无直接计算此项留出集指标的专用入口。
+- [ ] 在 SecCodePLT+ 留出集上记录 [M0.5 和 M1 的 5 轮 Func-Sec@1](./FUNC_SEC_164.md)。第 2 节的 PatchEval 片段评测仅用于比较提交情况。
 - [x] 已完成。下方训练命令供复现实验使用。正式训练从原始基座开始，不加载试训 adapter。使用 rank 64、2 个 epoch，每 16 个动作更新一次，轮末剩余动作单独更新。按 1,853 个动作计算，每轮 116 步，合计 232 步。本步仅保存 adapter。
 
 **第一步，复查 GPU 并训练。** 启动前连续采样。如果多次看到利用率 100%、显存为 0 且进程列表为空，先保留输出向平台核实。不要根据旧实例 PID 停进程。

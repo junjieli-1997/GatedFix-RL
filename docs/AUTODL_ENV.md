@@ -11,13 +11,14 @@
 | 项目 | 已知信息 |
 |---|---|
 | 迁移目标容器 | `autodl-container-dzzg56jhs5-2d52b946`，共享盘已写入，内容校验待确认 |
-| 文件存储 | `/root/autodl-fs` → `/autodl-fs/data`，`fuse.autofs`，2026-12-31 总量 200G，已用 8.9G，可用 192G |
+| 文件存储 | `/root/autodl-fs` → `/autodl-fs/data`，`fuse.autofs`，2026-12-31 15:30 总量 200G，已用 18G，可用 183G |
+| 实例数据盘 | `/root/autodl-tmp`，XFS，总量 50G，已用 18G，可用 33G |
 | GPU | 新实例 NVIDIA RTX 6000D × 1，85,651 MiB，驱动 595.71.05 |
 | Conda 环境 | 新实例已列出 `/root/miniconda3/envs/gatedfix`，正式训练结束时终端已激活 `gatedfix`，版本以本次 environment.txt 为准 |
 | 项目根目录 | `/root/autodl-fs/work/GatedFix-RL` |
 | 基座权重目录 | `/root/autodl-fs/models/Qwen3.5-4B` |
-| 推理服务名 | 手册使用 `Qwen/Qwen3.5-4B`，启动后以 `/v1/models` 为准 |
-| 代码同步 | GitHub 仓库 `junjieli-1997/GatedFix-RL`，本地分支 `main`，远端提交号待核对 |
+| 推理服务名 | 基座为 `Qwen/Qwen3.5-4B`，合并模型为 `M1`，当前服务以 `/v1/models` 为准 |
+| 代码同步 | GitHub 仓库 `junjieli-1997/GatedFix-RL`，2026-12-31 两端 `main` 已核对到 `f110e5d` |
 | 本次试训容器 | `autodl-container-djwyj4ty9l-6c8dd286`，Python 3.11，环境路径 `/root/miniconda3/envs/gatedfix` |
 | 环境快照来源 | 容器 `autodl-container-6n4ajh571g-f8adde2e` 中的 `gatedfix` 环境。容器名可能随实例变化 |
 
@@ -40,7 +41,11 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 ```text
 /root/autodl-fs/
 ├── models/
-│   └── Qwen3.5-4B/                     基座权重、配置和分词器
+│   ├── Qwen3.5-4B/                     基座权重、配置和分词器，8.8G
+│   └── M1-akvaQe/                      合并模型，8.5G，已校验
+├── runs/
+│   ├── sft-m1-akvaQe/model/adapter/    正式 LoRA，权重 496M
+│   └── func-sec-164-akvaQe/             计划，独立留出集两组推理记录
 ├── work/
 │   └── GatedFix-RL/
 │       ├── README.md
@@ -51,6 +56,7 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 │       │   └── TODO.md                  同步、试训和正式训练命令
 │       ├── src/gatedfix/                工具协议、交互环境、验证和奖励
 │       ├── scripts/
+│       │   ├── eval_func_sec.py           SecCodePLT+ 同题对照
 │       │   ├── eval_qwen35_patcheval.py
 │       │   ├── replay_m05.py
 │       │   ├── build_sft_pilot.py
@@ -61,7 +67,8 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 │       │   ├── train_iter2_grpo_lora.py     Route 1 XML
 │       │   └── train_sft.py                 M0.5 JSON
 │       ├── data/
-│       │   ├── iter0_seed_tasks.jsonl
+│       │   ├── iter0_seed_tasks.jsonl   6 条玩具任务
+│       │   ├── cweval_py_repair_tasks.jsonl  21 条修复任务
 │       │   ├── sft_pilot_502.jsonl      34 条试训轨迹
 │       │   ├── sft_train.jsonl          本地已构建 419 条轨迹
 │       │   └── sft_train.report.json    类别、工具路径与淘汰统计
@@ -72,13 +79,14 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 │           ├── m0_qwen35_4b_think/      M0 片段评测
 │           ├── m05_replay/              历史轨迹离线回放
 │           ├── m05_8t/                  计划，8 轮复测
-│           └── m05_5t/                  AutoDL 五轮对照已完成 70/70 题
+│           ├── m05_5t/                  基座五轮对照已完成 70/70 题
+│           └── m1_5t/                   M1 五轮对照已完成 70/70 题
 ├── sft-smoke-er1G7w/                    首次试训，缺少 PEFT，未执行训练步
 ├── sft-smoke-NqVJ63/                    第二次试训，Hub 内核联网失败
 └── sft-smoke-6VdkaO/                    第三次试训完成 3 步
     └── model/adapter/                   试训 LoRA，权重 124M
 
-/root/autodl-tmp/                        新实例 /dev/md0，XFS，50G，剩余 42G
+/root/autodl-tmp/                        新实例 /dev/md0，XFS，50G，剩余 33G
 ├── sft-m1-akvaQe/                       已完成，正式训练日志及 adapter
 └── merged-KLBDGi/M1/                    合并权重 model.safetensors，8.5G
 ```
@@ -86,6 +94,10 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 [TODO](./TODO.md) 使用 `mktemp` 生成每次训练的唯一目录。记录终端打印的实际目录名。目录下的 `train.log` 保存日志，`model/run.json` 保存参数，`model/adapter/` 保存 LoRA。合并单独执行，完整模型保存在所选父目录下的 `merged-XXXXXX/M1/`，路径写入训练目录的 `merged_paths.txt`。GitHub 同步代码、文档和选定的小型数据文件，另行保留权重和训练产物。
 
 ## 3. 关键依赖与待核实项
+
+**2026-12-31 15:30 新实例实测。** `python -m pip check` 通过。已导入 torch 2.14.0+cu130、transformers 5.25.1、peft 0.22.0、accelerate 1.16.0、pyarrow 27.0.0。PyTorch 构建使用 CUDA 13.0，驱动显示 CUDA 13.2。Torch 识别 RTX 6000D 并报告支持 BF16。
+
+当时 `VLLM::EngineCore` 占用 69,804 MiB，PyTorch 报告可用显存 14.42 GiB。训练前重新执行 `nvidia-smi`。若仍在做推理评测，保留服务，等评测结束后再释放显存。
 
 | 用途 | 原试训环境版本，待在新实例复核 |
 |---|---|
@@ -95,6 +107,8 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 | 训练与权重 | peft 0.22.0，accelerate 1.16.0，safetensors 0.8.0 |
 | GPU 相关 Python 包 | cuda-toolkit 13.0.3.0，nvidia-cuda-runtime 13.0.96，nvidia-cudnn-cu13 9.24.0.43 |
 | 数据与接口 | numpy 2.3.5，openai 3.74.1，pip 26.2.2 |
+
+**2026-12-31 新实例依赖变更。** 在 `gatedfix` 中通过清华镜像安装 `pyarrow==27.0.0`，已成功读取 SecCodePLT+ 的 `train.parquet` 和 `test.parquet`。下方历史 pip 清单保留原样。
 
 **2026-12-31 10:56 新实例快照。** `conda env list` 已确认环境目录存在。`/root/autodl-tmp` 总计 50G，已用 8.9G，可用 42G，可用于正式训练和单独合并。GPU 0 当时使用 0 MiB，进程列表为空，单次利用率读数为 100%。运行 [TODO 第 5.2 节](./TODO.md#52-训练和合并) 时复查利用率、依赖和 BF16 运算。新实例的 CUDA 13.2 为驱动显示值，PyTorch 构建版本待确认。
 
@@ -148,7 +162,12 @@ python -m pip check
 | M1 备份与合并 | 2026-12-31 用户确认完成 | 训练目录 `/root/autodl-tmp/sft-m1-akvaQe`，本次合并目录 `/root/autodl-tmp/merged-KLBDGi/M1`，用户日志显示单文件权重 8.5G |
 | M1 服务首次启动 | 2026-12-31 12:12 中断，后续推理已完成 | vLLM 0.35.0 已识别 Qwen3_5ForConditionalGeneration，加载图像处理器失败。保留[补齐处理器配置](./TODO.md#修复现有-m1-的处理器配置)步骤供旧导出目录使用 |
 | M1 五轮推理 | 2026-12-31 已完成 70/70 | [M1 汇总](../outputs/m1_5t/eval_summary.json)与 317 轮回放一致。有效提交 50 题，规范 JSON 98.42%，解析拒绝 5 次。详见[五轮对照](./M1_5T_ANALYSIS.md) |
-| 实验后同步 | 2026-12-31 待同步 | AutoDL 清点时为 `379b4c5`，仅有 8 个未跟踪的评测文件。Mac 为 `7567788`，另有未提交改动。共享盘 `runs/sft-m1-akvaQe/model/adapter/` 已看到 496M 权重，`models/` 下只看到基座。见[本次 M1 同步](./GIT_SYNC.md#本次-m1-同步) |
+| 实验后同步 | 2026-12-31 已核对 | Mac、GitHub 和 AutoDL 对齐到 `f110e5d`。AutoDL 工作区干净，22 项测试通过。HTTPS 抓取曾卡住，切换为 SSH 后成功 |
+| 共享盘权重 | 2026-12-31 已校验 | `runs/sft-m1-akvaQe/model/adapter/` 已有 496M 权重。共享盘 `/root/autodl-fs/models/M1-akvaQe/` 占用 8.5G，与合并源目录执行 `rsync -rlnci` 后无差异，用户确认 `BACKUP_OK` |
+| SecCodePLT+ 划分 | 2026-12-31 ID 检查通过 | AutoDL 输出 `DATA_CHECK_OK`。原始训练集、留出集和 SFT 集分别有 655、164、419 个唯一 ID。两份训练集各自与留出集的 ID 交集均为 0。尚未检查内容近重复或测量 Func-Sec@1 |
+| AutoDL 轨迹复核 | 2026-12-31 通过 | 两次回放的 `observation_mismatch_cases` 均为空。有效提交分别为 31 和 50，拒绝次数分别为 36 和 5，与 [Mac 分析](./M1_5T_ANALYSIS.md)一致 |
+| GRPO 环境检查 | 2026-12-31 基础检查通过 | `train_iter2_grpo_lora.py --help` 正常显示参数。未加载 M1、采样或执行优化。现有脚本固定使用 Route 1 XML，待适配 M0.5 JSON |
+| SecCodePLT+ 独立评测 | 待实测 | [执行手册](./FUNC_SEC_164.md)涵盖 164 题、391 个功能用例和 346 个安全用例。两组推理和容器判分均待执行 |
 
 ### 正式 SFT 训练记录
 
