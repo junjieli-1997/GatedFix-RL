@@ -6,11 +6,22 @@
 
 [克隆实例与 SSH 切换](./AUTODL_SSH.md) · [下一步与 SFT 命令](./TODO.md) · [M0.5 推理操作手册](../AUTODL_M05_SFT.md)
 
+## 换 Mac 时从这里开始
+
+**2026-12-31 交接。** 用户确认 `scripts/run_func_sec_autodl.sh` 已结束。当前断点是取回两份预测、在另一台 Mac 上用 Docker 判分。原 Mac 的 Docker 引擎未连接成功，尚无参考修复或双模型动态分数。先按 [TODO 的关机前检查和新 Mac 续接步骤](./TODO.md)操作。通过检查后不需要重新训练、合并或推理。
+
+| 位置 | 换机后如何取得 |
+|---|---|
+| GitHub 的 `main` | 克隆代码、文档、SecCodePLT+ 题集、训练数据和两组 PatchEval 片段评测结果 |
+| AutoDL 的 `/root/autodl-fs/` | 基座、LoRA、合并模型、两份留出集预测和服务日志。它们位于仓库外，Git 不同步。再次连接时核对挂载和目录 |
+| AutoDL 的 `/root/autodl-tmp/` | 本实例的训练和合并工作目录。日后判分只需两份预测，M1 已另存并校验到共享盘 |
+| 新 Mac 的项目目录 | 自行选择路径。Docker 镜像、Python 虚拟环境、SSH 别名和判分结果需要在新机准备。两份预测可通过私有介质转交，也可在实例开机时用 SCP 下载 |
+
 ## 1. 当前实例
 
 | 项目 | 已知信息 |
 |---|---|
-| 迁移目标容器 | `autodl-container-dzzg56jhs5-2d52b946`，共享盘已写入，内容校验待确认 |
+| 本轮容器 | `autodl-container-dzzg56jhs5-2d52b946`，变更实例后重新核对挂载和 SSH 连接信息 |
 | 文件存储 | `/root/autodl-fs` → `/autodl-fs/data`，`fuse.autofs`，2026-12-31 15:30 总量 200G，已用 18G，可用 183G |
 | 实例数据盘 | `/root/autodl-tmp`，XFS，总量 50G，已用 18G，可用 33G |
 | GPU | 新实例 NVIDIA RTX 6000D × 1，85,651 MiB，驱动 595.71.05 |
@@ -18,7 +29,7 @@
 | 项目根目录 | `/root/autodl-fs/work/GatedFix-RL` |
 | 基座权重目录 | `/root/autodl-fs/models/Qwen3.5-4B` |
 | 推理服务名 | 基座为 `Qwen/Qwen3.5-4B`，合并模型为 `M1`，当前服务以 `/v1/models` 为准 |
-| 代码同步 | GitHub 仓库 `junjieli-1997/GatedFix-RL`，2026-12-31 两端 `main` 已核对到 `f110e5d` |
+| 代码同步 | GitHub 仓库 `junjieli-1997/GatedFix-RL`，分支 `main`。评测入口始于 `ca32403`，动态端口修复为 `684f31a`。交接后以两端 `git rev-parse HEAD` 为准 |
 | 本次试训容器 | `autodl-container-djwyj4ty9l-6c8dd286`，Python 3.11，环境路径 `/root/miniconda3/envs/gatedfix` |
 | 环境快照来源 | 容器 `autodl-container-6n4ajh571g-f8adde2e` 中的 `gatedfix` 环境。容器名可能随实例变化 |
 
@@ -36,7 +47,7 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 
 ## 2. 文件结构
 
-用户确认了项目和基座的绝对路径。下列项目子目录按本地仓库列出，AutoDL 拉取相同提交后再核对。带「计划」的目录只在对应命令运行后创建。
+以下按本轮已确认的路径、仓库和脚本输出约定整理。用户已报告推理完成，两个 JSON 的完整性以关机前的 `PAIR_CHECK_OK` 为准。日志文件名由启动脚本指定。标注「计划」的目录尚未确认生成。
 
 ```text
 /root/autodl-fs/
@@ -44,8 +55,13 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 │   ├── Qwen3.5-4B/                     基座权重、配置和分词器，8.8G
 │   └── M1-akvaQe/                      合并模型，8.5G，已校验
 ├── runs/
-│   ├── sft-m1-akvaQe/model/adapter/    正式 LoRA，权重 496M
-│   └── func-sec-164-akvaQe/             计划，独立留出集两组推理记录
+│   ├── sft-m1-akvaQe/                   正式训练备份
+│   │   └── model/adapter/              LoRA 权重 496M 和 adapter_config.json
+│   └── func-sec-164-akvaQe/            本次交接重点，位于 Git 仓库外
+│       ├── m1.json                     M1 的预测，目标 164 条
+│       ├── m05.json                    基座的预测，目标 164 条
+│       ├── m1.vllm.log                 M1 服务日志，追加写入
+│       └── m05.vllm.log                基座服务日志，追加写入
 ├── work/
 │   └── GatedFix-RL/
 │       ├── README.md
@@ -53,10 +69,16 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 │       ├── requirements-sft.txt         LoRA 依赖范围
 │       ├── docs/
 │       │   ├── AUTODL_ENV.md            当前环境快照
-│       │   └── TODO.md                  同步、试训和正式训练命令
+│       │   ├── FUNC_SEC_164.md          独立评测口径和完整命令
+│       │   └── TODO.md                  当前断点与交接命令
+│       ├── docker/func-sec.Dockerfile   Mac 判分镜像
 │       ├── src/gatedfix/                工具协议、交互环境、验证和奖励
 │       ├── scripts/
-│       │   ├── eval_func_sec.py           SecCodePLT+ 同题对照
+│       │   ├── run_func_sec_autodl.sh   AutoDL 依次推理 M1 和 M0.5
+│       │   ├── check_func_sec_pair.py   只读校验两份预测
+│       │   ├── score_func_sec_mac.sh     Mac 下载与容器判分
+│       │   ├── func_sec_worker.py        容器内运行测试
+│       │   ├── eval_func_sec.py          SecCodePLT+ 同题对照
 │       │   ├── eval_qwen35_patcheval.py
 │       │   ├── replay_m05.py
 │       │   ├── build_sft_pilot.py
@@ -87,11 +109,29 @@ ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
     └── model/adapter/                   试训 LoRA，权重 124M
 
 /root/autodl-tmp/                        新实例 /dev/md0，XFS，50G，剩余 33G
+├── gatedfix-before-fs/                  迁移时使用的中转目录，当前是否保留待核对
 ├── sft-m1-akvaQe/                       已完成，正式训练日志及 adapter
 └── merged-KLBDGi/M1/                    合并权重 model.safetensors，8.5G
 ```
 
 [TODO](./TODO.md) 使用 `mktemp` 生成每次训练的唯一目录。记录终端打印的实际目录名。目录下的 `train.log` 保存日志，`model/run.json` 保存参数，`model/adapter/` 保存 LoRA。合并单独执行，完整模型保存在所选父目录下的 `merged-XXXXXX/M1/`，路径写入训练目录的 `merged_paths.txt`。GitHub 同步代码、文档和选定的小型数据文件，另行保留权重和训练产物。
+
+### 新 Mac 的判分目录
+
+以下是运行后会出现的本地文件。目录名使用下划线，AutoDL 的运行目录使用连字符。整个 `outputs/func_sec_164_akvaQe/` 已被 Git 忽略，克隆仓库不会生成它。
+
+```text
+GatedFix-RL/
+├── .venv/func-sec/                      判分脚本创建的 Python 环境
+└── outputs/func_sec_164_akvaQe/
+    ├── m1.json                          从 AutoDL 取回
+    ├── m05.json                         从 AutoDL 取回
+    ├── reference.scores.json            参考修复判分进度
+    ├── m1.scores.json                   两组逐题判分进度
+    ├── m05.scores.json
+    ├── summary.json                     数值、题号、判分镜像 ID 和配置
+    └── report.md                        最终对照表
+```
 
 ## 3. 关键依赖与待核实项
 
@@ -167,7 +207,7 @@ python -m pip check
 | SecCodePLT+ 划分 | 2026-12-31 ID 检查通过 | AutoDL 输出 `DATA_CHECK_OK`。原始训练集、留出集和 SFT 集分别有 655、164、419 个唯一 ID。两份训练集各自与留出集的 ID 交集均为 0。尚未检查内容近重复或测量 Func-Sec@1 |
 | AutoDL 轨迹复核 | 2026-12-31 通过 | 两次回放的 `observation_mismatch_cases` 均为空。有效提交分别为 31 和 50，拒绝次数分别为 36 和 5，与 [Mac 分析](./M1_5T_ANALYSIS.md)一致 |
 | GRPO 环境检查 | 2026-12-31 基础检查通过 | `train_iter2_grpo_lora.py --help` 正常显示参数。未加载 M1、采样或执行优化。现有脚本固定使用 Route 1 XML，待适配 M0.5 JSON |
-| SecCodePLT+ 独立评测 | 待实测 | [执行手册](./FUNC_SEC_164.md)涵盖 164 题、391 个功能用例和 346 个安全用例。两组推理和容器判分均待执行 |
+| SecCodePLT+ 独立评测 | 用户确认双模型推理结束，待核对文件和判分 | 164 题、391 个功能用例和 346 个安全用例。原 Mac 连接 Docker 时缺少可用 socket，换机从[取回预测及判分](./FUNC_SEC_164.md#3-mac-取回两份结果并判分)继续 |
 
 ### 正式 SFT 训练记录
 

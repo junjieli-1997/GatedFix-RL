@@ -1,19 +1,141 @@
-# M0.5 与 SFT 待办
+# GatedFix-RL 待办与换机交接
 
-[首次迁移、保存镜像和新实例挂载检查](./AUTODL_STORAGE.md)
+## 当前断点（2026-12-31）
 
-更换 GPU 实例时，先按 [克隆实例与 SSH 切换](./AUTODL_SSH.md) 更新 Mac 别名并核对共享盘与环境。
+**AutoDL 的双模型推理已结束，下一步在另一台 Mac 上用 Docker 判分。** 今天只需同步代码、检查两份预测并决定如何带走文件。Docker 可以三天内在新 Mac 上准备。原 Mac 无需保持开机。
 
-**2026-12-31 正式 SFT、LoRA 备份、合并和五轮片段对照已完成。** [M1 有效提交 50/70，基线 31/70](./M1_5T_ANALYSIS.md)。训练目录为 `/root/autodl-tmp/sft-m1-akvaQe`。合并权重路径读取该目录中的 `merged_paths.txt` 最后一行。
+- [x] 已用 419 条轨迹、1,853 个动作完成 2 轮 LoRA SFT，共 232 步。M1 合并权重已在共享盘校验通过。
+- [x] [PatchEval 五轮片段对照](./M1_5T_ANALYSIS.md)中，M0.5 基座有效提交 31/70，M1 为 50/70。这组数字衡量提交情况，不能用来填写 Func-Sec@1。
+- [x] 用户确认 `bash scripts/run_func_sec_autodl.sh` 已完成。SecCodePLT+ 留出集共 164 题，两个模型均以 M0.5 JSON 协议、温度 0、关闭思考、每题最多 5 轮生成一次预测。
+- [ ] 关机前核对共享盘的 `m05.json` 和 `m1.json`，每份应有 164 条可回放记录。
+- [ ] 新 Mac 完成 Docker 判分。旧 Mac 在连接 Docker 时停止，尚无 Func@1 或 Func-Sec@1 分数。**从下面的 B 节继续，跳过旧的 SFT、PatchEval 和启动 vLLM 步骤。**
 
-**当前任务**按 [SecCodePLT+ 独立评测手册](./FUNC_SEC_164.md)生成 M0.5 和 M1 的 164 题预测，分别计算 Func@1 和 Func-Sec@1。
+[路径与环境](./AUTODL_ENV.md) · [完整评测说明](./FUNC_SEC_164.md) · [SSH 设置](./AUTODL_SSH.md) · [共享盘与换实例](./AUTODL_STORAGE.md)
+
+### A. 今天关机前
+
+**1. 当前 Mac 推送交接提交。** 在仓库根目录执行，记下最后的短提交号。
+
+```bash
+git status -sb
+git push origin main && git rev-parse --short HEAD
+```
+
+**2. AutoDL 拉取并只读校验。** 下面的检查复用判分器，核对模型名、配置、题号顺序、动作和最终文件摘要。不会调用模型、执行候选代码或启动 Docker。
+
+```bash
+(
+  set -e
+  conda activate gatedfix
+  cd /root/autodl-fs/work/GatedFix-RL
+  test "$(findmnt -n -o FSTYPE -T /root/autodl-fs)" = fuse.autofs
+  test "$(git branch --show-current)" = main
+  git status -sb
+  git pull --ff-only origin main
+  git rev-parse --short HEAD
+  python scripts/check_func_sec_pair.py
+)
+```
+
+确认与 Mac 提交号相同，并看到以下三行。若有错误，先保留原文件，记录错误以及 `git status -sb`，不要删除或覆盖已有预测。旧日志可能包含早先 8000 端口冲突的记录，核对本次结果以两份 JSON 为准。
+
+```text
+m05.json 164/164 replay OK
+m1.json 164/164 replay OK
+PAIR_CHECK_OK /root/autodl-fs/runs/func-sec-164-akvaQe
+```
+
+**3. 选择取回方式。** 如果希望新 Mac 全程无需启动实例，建议现在在旧 Mac 执行下面的命令，把打印出的目录通过自己的加密移动盘等私有方式带到新 Mac。只需两份 JSON，不需要 8.5G 权重。若来不及，保留共享盘原件，直接走 B2。GitHub 不会同步这两个文件。
+
+```bash
+(
+  set -e
+  SAVE=$(mktemp -d "$HOME/Downloads/func-sec-164-XXXXXX")
+  for name in m05 m1; do
+    scp -o ForwardAgent=no "autodl:/root/autodl-fs/runs/func-sec-164-akvaQe/$name.json" "$SAVE/"
+  done
+  echo "带走此目录 $SAVE"
+  ls -lh "$SAVE"
+)
+```
+
+**确认检查通过后，可以在 AutoDL 控制台选择「关机」，保留实例与文件存储，不点「释放实例」。** 若要用移动盘，确认已复制到盘上再关闭旧 Mac。没有带走预测时，下次只需开启能访问同一共享盘的实例用于下载，无需启动推理服务。
+
+### B. 新 Mac 从这里继续
+
+准备 Git、Python 3.13 和 Docker Desktop。新机无需安装 CUDA、vLLM、PyTorch，也不用复制旧 Mac 的 Conda 环境或私钥。以下命令使用 HTTPS 克隆，私有仓库需先在新机完成 GitHub 认证。已有仓库就直接进入项目并执行 `git pull --ff-only origin main`。
+
+```bash
+mkdir -p ~/Desktop/rl_projects
+cd ~/Desktop/rl_projects
+git clone https://github.com/junjieli-1997/GatedFix-RL.git
+cd GatedFix-RL
+git log -1 --oneline
+python3.13 --version
+open /Applications/Docker.app
+```
+
+若缺少 Python 3.13，已安装 Homebrew 的 Mac 可执行 `brew install python@3.13`。完成 Docker Desktop 首次初始化，等引擎就绪。在仓库根目录执行以下参考修复预检。预检无需启动 AutoDL，首次安装依赖和构建镜像需要联网。若时间紧可跳过，正式判分会自动补跑。
+
+```bash
+bash scripts/score_func_sec_mac.sh --reference-only
+```
+
+等预检结束后，**B1 和 B2 二选一**。不要同时启动两个判分进程。
+
+#### B1. 已带走两份预测
+
+在访达中将带来的目录改名为 `func-sec-164`，放在新 Mac 的「下载」目录下。下列命令从仓库根目录执行。已有不同预测时会停止。
+
+```bash
+(
+  set -e
+  OUT=outputs/func_sec_164_akvaQe
+  mkdir -p "$OUT"
+  for name in m05 m1; do
+    SRC="$HOME/Downloads/func-sec-164/$name.json"
+    test -s "$SRC"
+    cp -n "$SRC" "$OUT/"
+    cmp "$SRC" "$OUT/$name.json"
+  done
+  bash scripts/score_func_sec_mac.sh
+)
+```
+
+#### B2. 两份预测仍在共享盘
+
+在 AutoDL 控制台开机。用新 Mac 的 SSH 密钥或控制台提供的登录方式配置 `Host autodl`，按 [SSH 指南第 2、3 节](./AUTODL_SSH.md)填写当前主机名、端口和本机密钥路径。若没有现成密钥，可先用 `ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_autodl` 创建新密钥，确保不覆盖已有文件，只将公钥交给 AutoDL。代码仓库认证与 AutoDL 登录相互独立。
+
+```bash
+ssh -a autodl 'findmnt -T /root/autodl-fs && ls -lh /root/autodl-fs/runs/func-sec-164-akvaQe/m05.json /root/autodl-fs/runs/func-sec-164-akvaQe/m1.json'
+bash scripts/score_func_sec_mac.sh --fetch
+```
+
+`--fetch` 会先下载两份预测再调用本机 Docker。下载成功后即使 Docker 初始化失败，也可从本地直接续跑。若新机尚未配置 SSH，也可从共享盘下载这两个文件后走 B1。
+
+### C. 验收与后续任务
+
+判分进度保存在新 Mac 的 `outputs/func_sec_164_akvaQe/`。若中断，在相同版本下执行 `bash scripts/score_func_sec_mac.sh`，已有完整记录会跳过。保留本轮推理用的评测代码，判分结束前避免修改 `eval_func_sec.py` 和 agent、env、protocol、sast_scanner、schemas 等参与配置摘要的文件。
+
+```bash
+cat outputs/func_sec_164_akvaQe/report.md
+cat outputs/func_sec_164_akvaQe/summary.json
+```
+
+- [ ] 核对 `complete_164=true`、`provisional=false`。若参考修复也失败，先查 `reference_failed` 和 `reference.scores.json`，不得删题改分母。
+- [ ] 把两组 Func@1、Func-Sec@1、增减百分点及退化题号写回 [对照表](./FUNC_SEC_164.md)。本地判分目录被 Git 忽略，换机时单独保留结果，Git 提交经审核的报告。留出集预测不加入训练。
+- [ ] 分析功能退化与安全用例失败，再决定是否启动 RL。现有 GRPO 使用 Route 1 XML，需先对齐 M0.5 JSON 并验证。此次关机前无需试训。
+
+---
+
+以下内容保留训练历史和复现命令。常规换机无需从头执行。
 
 ## M1 评测后的五步检查
 
 1. [x] 共享盘 `/root/autodl-fs/models/M1-akvaQe/` 已有 8.5G。用户确认 `rsync -rlnci` 校验无差异并输出 `BACKUP_OK`。
-2. [x] AutoDL 已安装 pyarrow 27.0.0。SecCodePLT+ 的 164 个留出 ID 与原始训练集 655 个 ID、SFT 集 419 个 ID 分别无交集。功能与安全联合评测仍待运行。
+2. [x] AutoDL 已安装 pyarrow 27.0.0。SecCodePLT+ 的 164 个留出 ID 与原始训练集 655 个 ID、SFT 集 419 个 ID 分别无交集。双模型推理已结束，动态判分待运行。
 3. [x] 在 AutoDL 分别回放 `outputs/m05_5t` 和 `outputs/m1_5t`，两组均无工具反馈差异。
-4. [x] 2026-12-31 15:30，GPU、BF16、依赖和 GRPO 命令行入口检查通过。[环境记录](./AUTODL_ENV.md#3-关键依赖与待核实项)中可用显存为 14.42 GiB，vLLM 仍在运行。尚未实际加载 GRPO 模型。
+4. [x] 2026-12-31 15:30，GPU、BF16、依赖和 GRPO 命令行入口检查通过。[环境记录](./AUTODL_ENV.md#3-关键依赖与待核实项)中可用显存为 14.42 GiB，当时 vLLM 仍在运行。尚未实际加载 GRPO 模型。
 5. [ ] 试训前核对协议。`f110e5d` 的 GRPO 脚本固定使用 Route 1 XML，M1 的训练和评测使用 M0.5 JSON。`--no-thinking` 只控制思考模式。先适配并验证协议，再启动 M1 的 GRPO 试训。
 
 **第 4 步复查。** 在 AutoDL 的 `gatedfix` 环境中运行。准备试训时，先确认推理评测已结束，在启动 vLLM 的终端按 Ctrl+C 正常退出服务，再用 `nvidia-smi` 确认显存已释放。以下检查无需退出服务。
