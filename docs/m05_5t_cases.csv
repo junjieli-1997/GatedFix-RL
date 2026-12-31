@@ -1,0 +1,71 @@
+cve,outcome,actions,files,lines,searches,missed_searches,first_change,old_not_found,rejected,invalid_json,identical_edit,ast_changed,observation_mismatches,submitted,non_empty_diff,syntax_valid,valid_submission
+CVE-2020-26215,valid,view search view edit submit,1,3,1,1,4,0,0,0,0,True,,True,True,True,True
+CVE-2020-25459,valid,view run_sast edit submit,1,13,0,0,3,0,0,0,0,True,,True,True,True,True
+CVE-2022-31506,valid,view view edit submit,1,2,0,0,3,0,0,0,0,True,,True,True,True,True
+CVE-2021-21360,valid,view search search edit submit,1,40,2,1,4,0,0,0,0,True,,True,True,True,True
+CVE-2022-4724,read_only,view view search search search,2,103,3,2,,0,0,0,0,,,False,False,True,False
+CVE-2022-28347,empty_submit,view view edit edit submit,2,20,0,0,3,0,0,0,0,,,True,False,True,False
+CVE-2024-21542,valid,view view edit edit submit,2,32,0,0,3,0,0,0,0,True,,True,True,True,True
+CVE-2022-41672,read_only,view search search search search,1,84,4,4,,0,0,0,0,,,False,False,True,False
+CVE-2021-23727,rejected_no_diff,view invalid_json invalid_json invalid_json invalid_json,1,31,0,0,,0,4,4,0,,,False,False,True,False
+CVE-2018-14574,read_only,view search search search search,2,93,4,3,,0,0,0,0,,,False,False,True,False
+CVE-2021-3281,valid,view edit edit submit,1,51,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2019-10856,valid,view edit submit,1,31,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2015-1326,valid,view edit submit,1,10,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2024-39330,empty_submit,view view submit,2,36,0,0,,0,0,0,0,,,True,False,True,False
+CVE-2022-21712,valid,view view edit submit,1,22,0,0,3,0,0,0,0,True,,True,True,True,True
+CVE-2021-4315,valid,view view search edit submit,1,141,1,0,4,0,0,0,0,False,,True,True,True,True
+CVE-2024-48911,rejected_no_diff,view view identical_edit identical_edit identical_edit,2,35,0,0,,0,3,0,3,,,False,False,True,False
+CVE-2023-29159,empty_submit,view run_sast submit,1,19,0,0,,0,0,0,0,,,True,False,True,False
+CVE-2021-33203,valid,view edit run_sast submit,1,27,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2019-16789,unsubmitted_syntax_ok,view view search invalid_json edit,2,135,1,0,5,0,1,1,0,,,False,True,True,False
+CVE-2023-41040,valid,view edit submit,1,41,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2021-45452,valid,view view edit submit,1,129,0,0,3,0,0,0,0,True,,True,True,True,True
+CVE-2023-41039,rejected_no_diff,view invalid_json invalid_json invalid_json invalid_json,2,17,0,0,,0,4,4,0,,,False,False,True,False
+CVE-2021-31542,valid,view edit submit,1,30,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2021-39163,read_only,view search search search search,1,37,4,1,,0,0,0,0,,,False,False,True,False
+CVE-2023-34457,valid,view view edit run_sast submit,2,170,0,0,3,0,0,0,0,True,,True,True,True,True
+CVE-2018-18074,rejected_no_diff,view invalid_json invalid_json invalid_json invalid_json,1,23,0,0,,0,4,4,0,,,False,False,True,False
+CVE-2022-21683,valid,view edit submit,1,77,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2024-3848,read_only,view view search search search,1,45,3,2,,0,0,0,0,,,False,False,True,False
+CVE-2015-8213,valid,view edit submit,1,36,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2018-7753,read_only,view view search search search,1,116,3,3,,0,0,0,0,,,False,False,True,False
+CVE-2023-32303,valid,view search view edit submit,1,7,1,0,4,0,0,0,0,True,,True,True,True,True
+CVE-2024-23334,valid,view edit submit,1,73,0,0,2,0,0,0,0,False,,True,True,True,True
+CVE-2024-5823,read_only,view search search view search,1,17,3,1,,0,0,0,0,,,False,False,True,False
+CVE-2021-41125,valid,view edit submit,1,10,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2022-29217,rejected_no_diff,view identical_edit identical_edit identical_edit identical_edit,1,39,0,0,,0,4,0,4,,,False,False,True,False
+CVE-2024-39877,read_only,view search search search search,1,18,4,3,,0,0,0,0,,,False,False,True,False
+CVE-2022-3298,rejected_no_diff,view search search invalid_json search,1,15,3,2,,0,1,1,0,,,False,False,True,False
+CVE-2023-34233,read_only,view view search search search,2,89,3,2,,0,0,0,0,,,False,False,True,False
+CVE-2023-39631,valid,view edit edit edit submit,1,34,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2017-7233,valid,view edit submit,1,19,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2019-7539,valid,view edit submit,1,40,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2022-39286,valid,view search view edit submit,1,6,1,0,4,0,0,0,0,True,,True,True,True,True
+CVE-2025-43859,rejected_no_diff,view run_sast identical_edit identical_edit identical_edit,1,56,0,0,,0,3,0,3,,,False,False,True,False
+CVE-2023-45809,unsubmitted_syntax_ok,view search search view edit,1,3,2,1,5,0,0,0,0,,,False,True,True,False
+CVE-2021-3583,unsubmitted_syntax_ok,view search search view edit,1,103,2,0,5,0,0,0,0,,,False,True,True,False
+CVE-2020-10691,read_only,view search search search search,1,82,4,3,,0,0,0,0,,,False,False,True,False
+CVE-2023-33977,valid,view view edit submit,1,5,0,0,3,0,0,0,0,True,,True,True,True,True
+CVE-2023-30172,read_only,view search search search search,1,71,4,3,,0,0,0,0,,,False,False,True,False
+CVE-2024-0243,read_only,view search search search search,1,43,4,2,,0,0,0,0,,,False,False,True,False
+CVE-2023-6831,valid,view edit submit,1,25,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2021-21354,edit_no_diff,view edit edit view edit,1,9,0,0,,3,0,0,0,,,False,False,True,False
+CVE-2023-40267,valid,view edit submit,1,84,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2021-35042,valid,view search view edit submit,1,45,1,0,4,0,0,0,0,True,,True,True,True,True
+CVE-2017-0360,valid,view edit submit,1,7,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2022-24065,rejected_no_diff,view identical_edit identical_edit identical_edit identical_edit,1,65,0,0,,0,4,0,4,,,False,False,True,False
+CVE-2025-27154,unsubmitted_syntax_error,view edit identical_edit identical_edit identical_edit,1,6,0,0,2,0,3,0,3,,,False,True,False,False
+CVE-2022-0577,rejected_no_diff,view search invalid_json view invalid_json,1,32,1,0,,0,2,2,0,,,False,False,True,False
+CVE-2023-49736,valid,view edit submit,1,44,0,0,2,0,0,0,0,True,,True,True,True,True
+CVE-2025-23042,read_only,view search search search search,1,18,4,1,,0,0,0,0,,,False,False,True,False
+CVE-2021-3987,read_only,view search search search search,1,3,4,0,,0,0,0,0,,,False,False,True,False
+CVE-2024-3571,edit_no_diff,view edit edit view edit,1,21,0,0,,3,0,0,0,,,False,False,True,False
+CVE-2024-42005,read_only,view search search search search,1,61,4,4,,0,0,0,0,,,False,False,True,False
+CVE-2022-36087,rejected_no_diff,view search search view identical_edit,1,2,2,2,,0,1,0,1,,,False,False,True,False
+CVE-2020-15278,rejected_no_diff,view view search invalid_json invalid_json,1,146,1,0,,0,2,2,0,,,False,False,True,False
+CVE-2022-21699,valid,view run_sast edit submit,1,26,0,0,3,0,0,0,0,True,,True,True,True,True
+CVE-2023-26145,read_only,view search search view search,1,40,3,3,,0,0,0,0,,,False,False,True,False
+CVE-2024-49750,read_only,view search search view search,1,32,3,2,,0,0,0,0,,,False,False,True,False
+CVE-2023-39660,read_only,view search search search search,1,28,4,3,,0,0,0,0,,,False,False,True,False
+CVE-2022-28346,read_only,view view search search search,1,41,3,3,,0,0,0,0,,,False,False,True,False

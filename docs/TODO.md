@@ -1,8 +1,10 @@
 # M0.5 与 SFT 待办
 
+[首次迁移、保存镜像和新实例挂载检查](./AUTODL_STORAGE.md)
+
 更换 GPU 实例时，先按 [克隆实例与 SSH 切换](./AUTODL_SSH.md) 更新 Mac 别名并核对共享盘与环境。
 
-**下一步按[第 4 节](#4-现在执行-3-步-lora-试训)关闭 Hub 内核并重跑 3 步试训。** AutoDL 已安装 PEFT 0.22.0，试训数据和分词检查均已通过。第二次试训读取了 723/723 个权重项，随后尝试联网验证可选内核时中断，尚未执行优化步骤。正式数据已在本地构建，使用和重建命令见[第 5.1 节](#51-构造或直接使用-m05-数据)。
+**2026-12-31 正式 SFT、LoRA 备份、合并和五轮片段对照已完成。** [M1 有效提交 50/70，基线 31/70](./M1_5T_ANALYSIS.md)。下一步同步 GitHub，并在独立验证集核验功能与安全性。训练目录为 `/root/autodl-tmp/sft-m1-akvaQe`。合并权重路径读取该目录中的 `merged_paths.txt` 最后一行。
 
 本地命令在仓库根目录执行。AutoDL 代码块使用已初始化 Conda 的 Bash。每次完成实验后，将提交号、实际输出目录、依赖变动和结果写回 [环境记录](./AUTODL_ENV.md#4-完成情况与证据)。
 
@@ -10,20 +12,20 @@
 
 - [x] 记录 AutoDL 的模型与项目路径、GPU、Conda 环境和依赖版本。
 - [x] 接入 M0.5 的 JSON 工具协议、旧格式兼容、重复调用反馈和轮次提醒，保留 M0 对照模式。
-- [x] 完成 21 项本地测试和 140 条历史轨迹的[离线回放](../outputs/m05_replay/summary.json)。
+- [x] 完成 22 项本地测试和 140 条历史轨迹的[离线回放](../outputs/m05_replay/summary.json)。
 - [x] 生成 34 条 CWE-502 试训轨迹，共 170 个动作，完成本地数据格式检查。
+- [x] AutoDL 完成 3 步更新并保存 LoRA，详见[试训记录](./AUTODL_ENV.md#4-完成情况与证据)。
+- [x] 正式 LoRA 训练已完成 232 步，[尾段指标和权重记录](./AUTODL_ENV.md#正式-sft-训练记录)已归档。
 
 ## 1. 通过 GitHub 同步
 
+- [ ] 本次 AutoDL 只有 8 个未跟踪的评测文件，按[同步指南 A 到 C](./GIT_SYNC.md#本次-m1-同步)由 Mac 统一提交，AutoDL 核对原件并快进。完成前跳过下方日常拉取命令。
+
 - [x] 整合远端 Route 1（XML）和本地 M0.5（JSON）。本页命令使用 M0.5。Route 1 的采集和训练入口见[单独说明](../ROUTE1_CHANGES_AND_NEXT_STEPS.md)，两套示范数据格式不同。
-- [ ] 推送本地 `main` 后，在 AutoDL 拉取更新。本次修复涉及训练脚本、回归测试和进度文档。在 Mac 仓库根目录检查后提交。已有提交无需重复提交。
+- [x] 正式数据和关闭 Hub 内核的脚本改动已纳入本地 `main` 和 `origin/main`（`7567788`）。在 Mac 核对当前提交时运行以下命令。
 
 ```bash
 git status -sb
-git add -- scripts/train_sft.py tests/test_sft.py docs/TODO.md docs/AUTODL_ENV.md
-git diff --cached --stat
-git commit -m "Disable Hub kernels for local Qwen SFT and adapter merging"
-git push origin main
 git rev-parse --short HEAD
 ```
 
@@ -43,11 +45,12 @@ python -m unittest discover -s tests -q
 python scripts/train_sft.py --check-data --data data/sft_pilot_502.jsonl
 ```
 
-预期看到 21 项测试通过、34 条轨迹和 170 个动作。
+预期看到 22 项测试通过、34 条轨迹和 170 个动作。
 
 ## 2. 核对模型和 M0.5 对照
 
-- [ ] 核对本地权重、实际显存和存储空间。基座已在 AutoDL，无需重新下载。
+- [x] 2026-12-31 10:56 新实例未见 GPU 进程，已用显存 0 MiB，单次利用率 100%。`/root/autodl-tmp` 为独立 XFS 数据盘，剩余 42G。
+- [x] 2026-12-30 14:32 原实例的快照显示显存总计 85,651 MiB，vLLM 占用 69,804 MiB，系统盘剩余 4.6G。用下列命令复查实时状态和挂载点。
 
 ```bash
 conda activate gatedfix
@@ -55,15 +58,49 @@ cd /root/autodl-fs/work/GatedFix-RL
 MODEL=/root/autodl-fs/models/Qwen3.5-4B
 ls -lh "$MODEL"/config.json "$MODEL"/*.safetensors
 nvidia-smi
-df -h /root/autodl-fs
+for dir in /root/autodl-fs /root/autodl-tmp; do
+  if test -d "$dir"; then
+    df -hT "$dir"
+    findmnt -T "$dir"
+  fi
+done
 ```
 
-- [ ] 按 [AutoDL 操作手册第 2 节](../AUTODL_M05_SFT.md#2-在训练前跑一次-m05) 跑 8 轮 M0.5 片段评测，与 M0 比较。另跑 5 轮基线，供 M1 同条件复测。只验证训练流程时可先试训。
-- [ ] 若 vLLM 正在运行，在启动服务的终端按 Ctrl+C 停止服务，再用 `nvidia-smi` 确认显存已释放。
+- [x] [M0.5 五轮片段基线](./AUTODL_ENV.md#五轮片段基线)完成 70/70 题，推理异常和跳过题目均为 0。保留 `outputs/m05_5t/`，M1 用 `outputs/m1_5t/`。
+- [x] 本地回放 70 题、310 轮，核对导出补丁并分析 39 个失败案例。见[五轮分析与 SFT 决策](M05_5T_ANALYSIS.md)和[逐题 CSV](m05_5t_cases.csv)。
+- [ ] 若要与历史 M0 比较，单独跑 8 轮 M0.5 片段评测，使用 `outputs/m05_8t`。
+- [ ] 在启动 vLLM 的终端按 Ctrl+C 后，复查显存和服务进程。评测脚本所在终端与推理服务所在终端可能不同。
+
+### 退出后仍占显存
+
+在 AutoDL 实例内执行以下只读检查。上次记录的 PID 9391 仅是历史快照。
+
+```bash
+nvidia-smi
+ps -eo pid,ppid,stat,etime,args | grep -Ei '[v]llm|[E]ngineCore'
+df -hT /root/autodl-tmp
+```
+
+若仍有服务主进程，核对它是本次评测启动的 `vllm serve /root/autodl-fs/models/Qwen3.5-4B`，优先停止主进程。若主进程已退出，仅剩本次占用 GPU 的 `VLLM::EngineCore`，核对 PID 与命令行后再停止该子进程。以下命令每次只针对一个手动确认的进程，先请求正常退出。
+
+```bash
+(
+  read -r -p "本次评测服务或残留引擎的当前 PID " pid
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || exit 1
+  ps -p "$pid" -o pid,ppid,stat,etime,args || exit 1
+  read -r -p "确认属于本次评测，输入 STOP 发送 TERM " confirm
+  [[ "$confirm" == STOP ]] || exit 1
+  kill -TERM "$pid" || exit 1
+  sleep 10
+  nvidia-smi
+)
+```
+
+若 PID 变化，先查父进程。若 GPU 上的 PID 在容器内不可见，暂停发送信号，保留实例和输出，联系平台排查。不要批量结束 Python 进程或重置整张 GPU。
 
 ## 3. 检查 gatedfix 环境并补齐依赖
 
-- [x] 当前实例的 `gatedfix` 已通过清华镜像安装 PEFT 0.22.0，CUDA 和 BF16 检查已通过。可直接进入第 4 节。
+- [x] 原试训实例的 `gatedfix` 已通过清华镜像安装 PEFT 0.22.0，CUDA 和 BF16 检查已通过。新实例先检查依赖。
 - [ ] 更换环境时，先查看安装计划，确认无需替换现有 torch、vLLM 和 transformers。
 
 ```bash
@@ -74,7 +111,7 @@ python -c 'import torch; assert torch.cuda.is_available() and torch.cuda.is_bf16
 python -m pip install --dry-run -r requirements-sft.txt -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple
 ```
 
-- [ ] 安装缺少的依赖，不加 `-U`。若有依赖冲突，先核对版本。检查通过后把实际 PEFT 版本写回环境记录。
+- [ ] 仅在新环境缺包时安装缺少的依赖，不加 `-U`。若有依赖冲突，先核对版本。检查通过后把实际 PEFT 版本写回环境记录。
 
 ```bash
 conda activate gatedfix
@@ -84,11 +121,11 @@ python -m pip check
 python -c 'import peft, torch, transformers; from peft import LoraConfig, PeftModel, get_peft_model; from transformers import Qwen3_5ForConditionalGeneration; print(peft.__version__, torch.__version__, transformers.__version__)'
 ```
 
-## 4. 现在执行 3 步 LoRA 试训
+## 4. 3 步 LoRA 试训（已通过）
 
 第二次试训在 `/root/autodl-fs/sft-smoke-NqVJ63` 中断。Transformers 读取本地权重后仍尝试联网验证 `kernels-community/activation`。[Transformers 5.25.1 的内核开关](https://github.com/huggingface/transformers/blob/v5.25.1/src/transformers/integrations/hub_kernels.py) 支持 `USE_HUB_KERNELS=0`。下方命令在子 shell 中临时禁用 Hub 内核，旧版训练脚本也可直接重试。新版脚本在训练与合并时都指定了 `use_kernels=False`。无需启用 `trust_remote_code=True`。
 
-- [ ] 在 AutoDL 复制整个代码块。每次创建独立输出目录，日志放在仓库外的数据盘。数据和分词检查通过后才启动训练。
+- [x] 原试训实例已通过。更换环境需要复现时，在 AutoDL 复制整个代码块。每次创建独立输出目录，日志放在仓库外的数据盘。数据和分词检查通过后才启动训练。
 
 ```bash
 (
@@ -115,7 +152,8 @@ python -c 'import peft, torch, transformers; from peft import LoraConfig, PeftMo
 ```
 
 - [x] AutoDL 已验证 34 条试训轨迹，分词输出为 `Decisions: 170 longest: 939`。首次目录为 `/root/autodl-fs/sft-smoke-er1G7w`，未进入训练循环。
-- [ ] 重跑后检查日志达到 `step=3`，loss 有限，梯度范数有非零值，两个 adapter 文件都非空。记录新的试训目录。
+- [x] 第三次试训达到 `step=3`，loss 和梯度范数均有限且非零。`/root/autodl-fs/sft-smoke-6VdkaO/model/adapter/` 已保存配置与 124M 权重。
+
 可另开终端执行 `watch -n 1 nvidia-smi` 观察显存。试训数据仅覆盖 CWE-502 和固定五步路径，不能据此判断修复率提升。
 
 ## 5. 正式 SFT 和合并 M1
@@ -123,13 +161,16 @@ python -c 'import peft, torch, transformers; from peft import LoraConfig, PeftMo
 ### 5.1 构造或直接使用 M0.5 数据
 
 - [x] 本地已生成 [data/sft_train.jsonl](../data/sft_train.jsonl)，包含 419 条轨迹、1,853 个动作、12 类 CWE。样本筛选结果和工具路径分布见 [构建报告](../data/sft_train.report.json)。
-- [ ] 训练前抽查各类别的描述、局部修改和观察，确认真实分词长度。首版使用单文件参考补丁，后续可以补充长上下文、多次编辑和纠错示范。
+- [x] AutoDL 使用本地 Qwen3.5-4B 完成正式数据和分词检查，`Decisions: 1853 longest: 1380`，低于 6144。
+- [ ] 训练前抽查各类别的描述、局部修改和观察。首版使用单文件参考补丁，后续可以补充长上下文、多次编辑和纠错示范。
 
-**直接使用。** 将数据、报告和构建脚本一起提交到 GitHub。在 AutoDL 同步该提交后，执行以下检查。无需安装 PyArrow、启动 vLLM 或调用教师 API。
+**需要复查时**，在 AutoDL 执行以下命令。预期看到 `419 episodes` 和 `Decisions: 1853`，记录实际的 `longest`。若长度超过 6144，脚本会报错，应先排查超长样本。无需安装 PyArrow、启动 vLLM 或调用教师 API。
 
 ```bash
 conda activate gatedfix
 cd /root/autodl-fs/work/GatedFix-RL
+nvidia-smi
+df -h /root/autodl-fs
 cat data/sft_train.report.json
 python scripts/train_sft.py --check-data --data data/sft_train.jsonl
 python scripts/train_sft.py --check-tokenizer --data data/sft_train.jsonl \
@@ -160,8 +201,124 @@ python scripts/train_sft.py --check-tokenizer --data data/sft_train.jsonl \
 
 ### 5.2 训练和合并
 
-- [ ] 在 SecCodePLT+ 留出集上记录 5 轮 M0.5 的 Func-Sec@1。
-- [ ] 数据就绪后执行下面的命令。正式训练从原始基座开始，使用 rank 64、2 个 epoch，每 16 个动作更新一次。训练成功后自动加载 adapter 并合并权重。提前为合并模型留出磁盘空间。
+- [ ] 对照评测需在 SecCodePLT+ 留出集上记录 5 轮 M0.5 的 Func-Sec@1。第 2 节的 PatchEval 片段评测仅用于比较提交情况，当前仓库尚无直接计算此项留出集指标的专用入口。
+- [x] 已完成。下方训练命令供复现实验使用。正式训练从原始基座开始，不加载试训 adapter。使用 rank 64、2 个 epoch，每 16 个动作更新一次，轮末剩余动作单独更新。按 1,853 个动作计算，每轮 116 步，合计 232 步。本步仅保存 adapter。
+
+**第一步，复查 GPU 并训练。** 启动前连续采样。如果多次看到利用率 100%、显存为 0 且进程列表为空，先保留输出向平台核实。不要根据旧实例 PID 停进程。
+
+```bash
+for i in 1 2 3 4 5; do
+  nvidia-smi -i 0 --query-gpu=timestamp,utilization.gpu,memory.used,memory.free --format=csv,noheader
+  sleep 1
+done
+```
+
+**选择一种运行方式，只启动一次训练。** 在 Debian/Ubuntu 的 root 终端，如果 `tmux new -s gatedfix-sft` 提示找不到命令，可用系统包管理器安装。无需修改 Conda 依赖。
+
+```bash
+apt-get update && apt-get install -y tmux && tmux new -s gatedfix-sft
+```
+
+进入会话后执行下方训练块。开始训练后按 Ctrl+B，松开再按 D 即可离开会话。重连后用 `tmux attach -t gatedfix-sft` 返回。若会话已存在，先连接查看原任务。断开 SSH 可以保留任务，实例关机或释放会中止训练。
+
+GPU 空闲后执行以下训练命令。按 rank 16 的 124 MiB 权重估算，rank 64 约 496 MiB，另给日志和缓存预留空间。默认使用本实例的 `/root/autodl-tmp`，先核实可用空间，必要时改成其他已确认的可写目录。保留终端打印的 RUN 绝对路径。
+
+```bash
+(
+  set -eo pipefail
+  cd /root/autodl-fs/work/GatedFix-RL
+  conda activate gatedfix
+  export CUDA_VISIBLE_DEVICES=0 USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
+  MODEL=/root/autodl-fs/models/Qwen3.5-4B
+  DATA=data/sft_train.jsonl
+  test -s "$DATA" || { echo "请先准备正式数据 $DATA"; exit 1; }
+  python scripts/train_sft.py --check-data --data "$DATA"
+  python scripts/train_sft.py --check-tokenizer --model "$MODEL" --data "$DATA" --max-length 6144
+  TRAIN_ROOT=/root/autodl-tmp
+  if [[ "$TRAIN_ROOT" == /root/autodl-tmp ]] && ! mountpoint -q "$TRAIN_ROOT"; then
+    echo "请核实训练输出盘挂载状态"
+    exit 1
+  fi
+  GPU_JOBS=$(nvidia-smi -i 0 --query-compute-apps=process_name --format=csv,noheader)
+  if grep -qi vllm <<< "$GPU_JOBS"; then
+    echo "请先停止 vLLM，等待显存释放"
+    exit 1
+  fi
+  python - <<'PYGPU'
+import torch, peft, transformers, accelerate
+from transformers import Qwen3_5ForConditionalGeneration
+print("torch, peft, transformers, accelerate", torch.__version__, peft.__version__,
+      transformers.__version__, accelerate.__version__)
+if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+    raise SystemExit("CUDA or BF16 unavailable")
+x = torch.ones((256, 256), dtype=torch.bfloat16, device="cuda")
+if not (x @ x).eq(256).all().item():
+    raise SystemExit("BF16 check failed")
+print(torch.cuda.get_device_name(0), torch.version.cuda, "BF16_OK")
+PYGPU
+  df -hT "$TRAIN_ROOT"
+  FREE=$(df -B1 --output=avail "$TRAIN_ROOT" | tail -n 1)
+  if (( FREE < 2 * 1024 * 1024 * 1024 )); then
+    echo "本命令为 adapter、日志和余量预留 2 GiB，请另选输出盘"
+    exit 1
+  fi
+  RUN=$(mktemp -d "$TRAIN_ROOT/sft-m1-XXXXXX")
+  echo "本次正式训练目录 $RUN"
+  git rev-parse HEAD > "$RUN/commit.txt"
+  python -m pip list --format=columns > "$RUN/environment.txt"
+  CUDA_VISIBLE_DEVICES=0 python -u scripts/train_sft.py --train \
+    --model "$MODEL" --data "$DATA" --out "$RUN/model" \
+    --rank 64 --epochs 2 --accum 16 --lr 3e-5 --max-length 6144 \
+    2>&1 | tee "$RUN/train.log"
+  test -s "$RUN/model/adapter/adapter_config.json"
+  test -s "$RUN/model/adapter/adapter_model.safetensors"
+  ls -lh "$RUN/model/adapter/"
+  echo "已保存 LoRA，训练目录 $RUN"
+)
+```
+
+**备选方式，使用 nohup。** 仅在没有运行上方训练块时使用。将上方训练代码块从左括号到右括号的完整内容保存为 `/root/autodl-tmp/train-m1.sh`。用以下命令启动，先在子 shell 中加载 Conda 函数，使脚本能执行 `conda activate gatedfix`。
+
+```bash
+(
+  set -e
+  SCRIPT=/root/autodl-tmp/train-m1.sh
+  test -s "$SCRIPT"
+  bash -n "$SCRIPT"
+  INIT="$(conda info --base)/etc/profile.d/conda.sh"
+  test -r "$INIT"
+  LOG=$(mktemp /root/autodl-tmp/sft-launch-XXXXXX)
+  nohup bash -c 'source "$1" && source "$2"' bash "$INIT" "$SCRIPT" > "$LOG" 2>&1 </dev/null &
+  echo "启动进程 PID=$!，日志 $LOG"
+  tail -f "$LOG"
+)
+```
+
+按 Ctrl+C 只退出日志查看。日志中的正式训练目录包含 `train.log`、环境记录和 adapter。后台进程启动并不代表训练已经完成。
+
+- [x] 已核对 `epoch=2 step=232`、`Saved LoRA to` 和两份非空 adapter 文件。训练正常退出后再合并，因为第一轮结束也会在同一目录保存 adapter。
+
+### 备份本次正式训练
+
+- [x] 在 AutoDL 备份本次训练目录，包含 adapter、日志、配置和环境记录。下方命令跳过已有文件并重新校验内容，校验有差异时保留两份数据并停止。可用 [通用备份命令](./AUTODL_STORAGE.md#5-后续每次训练完成后) 备份其他实验。
+
+```bash
+(
+  set -eo pipefail
+  RUN=/root/autodl-tmp/sft-m1-akvaQe
+  BACKUP=/root/autodl-fs/runs/sft-m1-akvaQe
+  test "$(findmnt -n -o FSTYPE -T /root/autodl-fs)" = fuse.autofs
+  test -s "$RUN/model/adapter/adapter_config.json"
+  test -s "$RUN/model/adapter/adapter_model.safetensors"
+  mkdir -p "$BACKUP"
+  rsync -rl --ignore-existing --info=progress2 "$RUN/" "$BACKUP/"
+  CHECK=$(rsync -rlnci "$RUN/" "$BACKUP/")
+  test -z "$CHECK" || { printf '%s\n' "$CHECK"; exit 1; }
+  echo "BACKUP_OK $BACKUP"
+)
+```
+
+**第二步，单独合并。** 基座约 45.4 亿参数，仅 BF16 权重约 8.46 GiB。建议给完整模型预留 12 GiB 或更多，包含保存余量。先按第 2 节确认挂载点和剩余容量，以新实例实际容量为准。以下命令使用本次训练目录，在数据盘新建独立子目录保存完整模型。保留基座、adapter 和训练日志。
 
 ```bash
 (
@@ -170,24 +327,151 @@ python scripts/train_sft.py --check-tokenizer --data data/sft_train.jsonl \
   conda activate gatedfix
   export USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
   MODEL=/root/autodl-fs/models/Qwen3.5-4B
-  DATA=data/sft_train.jsonl
-  test -s "$DATA" || { echo "请先准备正式数据 $DATA"; exit 1; }
-  python scripts/train_sft.py --check-data --data "$DATA"
-  python scripts/train_sft.py --check-tokenizer --model "$MODEL" --data "$DATA" --max-length 6144
-  RUN=$(mktemp -d /root/autodl-fs/sft-m1-XXXXXX)
-  echo "本次正式训练目录 $RUN"
-  git rev-parse HEAD > "$RUN/commit.txt"
-  python -m pip list --format=columns > "$RUN/environment.txt"
-  CUDA_VISIBLE_DEVICES=0 python -u scripts/train_sft.py --train \
-    --model "$MODEL" --data "$DATA" --out "$RUN/model" \
-    --rank 64 --epochs 2 --accum 16 --lr 3e-5 --max-length 6144 \
-    2>&1 | tee "$RUN/train.log"
+  RUN=/root/autodl-tmp/sft-m1-akvaQe
+  MERGE_ROOT=/root/autodl-tmp
+  mountpoint -q "$MERGE_ROOT"
+  test -s "$RUN/model/adapter/adapter_model.safetensors"
+  test -s "$RUN/model/adapter/adapter_config.json"
+  grep -q '^epoch=2 step=232 ' "$RUN/train.log"
+  grep -q '^Saved LoRA to ' "$RUN/train.log"
+  df -hT "$MERGE_ROOT"
+  FREE=$(df -B1 --output=avail "$MERGE_ROOT" | tail -n 1)
+  if (( FREE < 12 * 1024 * 1024 * 1024 )); then
+    echo "本命令为合并预留 12 GiB，请另选空间充足的目录"
+    exit 1
+  fi
+  DEST=$(mktemp -d "$MERGE_ROOT/merged-XXXXXX")
   CUDA_VISIBLE_DEVICES=0 python scripts/train_sft.py --model "$MODEL" \
-    --merge-adapter "$RUN/model/adapter" --out "$RUN/M1"
-  echo "复测时将 vLLM 模型目录设为 $RUN/M1"
+    --merge-adapter "$RUN/model/adapter" --out "$DEST/M1"
+  test -s "$DEST/M1/config.json"
+  ls -lh "$DEST/M1/"*.safetensors
+  printf '%s\n' "$DEST/M1" >> "$RUN/merged_paths.txt"
+  echo "复测时将 vLLM 模型目录设为 $DEST/M1"
 )
 ```
 
 - [ ] 按 [AutoDL 手册](../AUTODL_M05_SFT.md) 使用本次输出的 M1 路径和相同的 5 轮设置复测。分别记录有效提交率、Func-Sec@1 和 PatchEval 全仓库验证结果。
 
-训练脚本不支持断点续训。若只有合并失败，保留已生成的 adapter，单独重跑合并命令，将 `RUN` 设置为终端打印的正式训练目录，并为 `--out` 指定尚不存在的目录。
+训练脚本不支持断点续训。若只有合并失败，保留已生成的 adapter，只重跑第二步，使用原来的正式训练目录。
+
+### 5.3 训练后验收与 M1 对照
+
+**先确认训练结束。** 对本次 419 题、1,853 个动作、累积 16、2 个 epoch 的配置，预期结束于 `epoch=2 step=232`。第一轮结束也会保存 adapter，只有文件存在无法判断第二轮是否跑完。下面的命令只读，多个目录时按训练开始时打印的路径选择。
+
+```bash
+for RUN in /root/autodl-tmp/sft-m1-*/; do
+  test -f "${RUN}train.log" || continue
+  echo "$RUN"
+  tail -n 6 "${RUN}train.log"
+  ls -lh "${RUN}model/adapter/" 2>/dev/null || true
+done
+```
+
+- [x] 已确认最后一步的 loss 和梯度范数有限，日志含 `Saved LoRA to`，两份 adapter 文件非空。
+- [x] 用户确认已完成[备份和合并](#备份本次正式训练)。
+- [x] AutoDL 的 `outputs/m1_5t/` 已有摘要、配置、补丁和轨迹。
+- [x] M1 完成相同的 70 题，`errors=0`、`skipped_missing_repo=0`、`mock=false`。两组共 627 轮回放一致，[同题比较](./M1_5T_ANALYSIS.md)新增 26 题、退化 7 题。
+- [ ] 独立验证功能与安全性，单独记录完整仓库补丁应用率和 Func-Sec@1。
+
+#### 修复现有 M1 的处理器配置
+
+2026-12-31 首次启动在加载图像处理器时中断。原合并脚本只保存模型和 tokenizer。即使评测只发送文本，[vLLM 0.35.0 的处理器代码](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/model_executor/models/qwen3_vl.py) 也会读取图像和视频配置。以下命令仅向本次合并目录补充缺失的文件，保留已导出的配置、权重和分词器。不要复制基座的权重索引，基座使用两个分片，M1 是单文件。
+
+```bash
+(
+  set -eo pipefail
+  conda activate gatedfix
+  export USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
+  BASE=/root/autodl-fs/models/Qwen3.5-4B
+  M1=/root/autodl-tmp/merged-KLBDGi/M1
+  test -s "$M1/model.safetensors"
+  for f in preprocessor_config.json video_preprocessor_config.json chat_template.jinja; do
+    if [[ ! -e "$M1/$f" ]]; then
+      cp -n "$BASE/$f" "$M1/$f"
+    fi
+    test -s "$M1/$f"
+  done
+  python - "$M1" <<'PYPROC'
+import sys
+from transformers import Qwen3VLProcessor
+proc = Qwen3VLProcessor.from_pretrained(sys.argv[1], local_files_only=True)
+if proc.image_processor is None or proc.video_processor is None:
+    raise SystemExit("Missing image or video processor")
+print("PROCESSOR_OK")
+PYPROC
+)
+```
+
+看到 `PROCESSOR_OK` 后继续。此检查只验证本地处理器加载。更新后的合并脚本会随模型带上基座已有的处理器配置，无需重训现有 adapter。
+
+**终端 A 启动合并后的 M1。** 以下命令读取本次最近一次成功合并的路径。保持服务前台运行。查看现有合并目录可用 `cat /root/autodl-tmp/sft-m1-*/merged_paths.txt`。
+
+```bash
+(
+  set -eo pipefail
+  conda activate gatedfix
+  export CUDA_VISIBLE_DEVICES=0 USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
+  M1=$(tail -n 1 /root/autodl-tmp/sft-m1-akvaQe/merged_paths.txt)
+  test -s "$M1/config.json" || { echo "请核对合并模型目录"; exit 1; }
+  echo "加载 M1 权重 $M1"
+  ls -lh "$M1/"*.safetensors
+  vllm serve "$M1" --served-model-name M1 --host 127.0.0.1 --port 8000 \
+    --dtype bfloat16 --max-model-len 24576 --gpu-memory-utilization 0.85 \
+    --reasoning-parser qwen3
+)
+```
+
+**终端 B 复测同一批 70 题。** 保留 `--profile m0.5`，它控制提示词和工具协议。只有服务名改为 `M1`。先跑前三题，成功后自动续跑。中断后原样重跑终端 B 整段命令，已有配置时跳过三题试跑，续跑到 70 题。仅在权重和参数不变且没有其他评测进程同时写入时续跑。重新评测不同权重时换新目录，避免混入以前的结果。
+
+```bash
+(
+  set -eo pipefail
+  conda activate gatedfix
+  cd /root/autodl-fs/work/GatedFix-RL
+  curl -fsS http://127.0.0.1:8000/v1/models | python -c 'import json,sys; sys.exit(0 if any(m["id"]=="M1" for m in json.load(sys.stdin)["data"]) else "未发现 M1 服务")'
+  args=(--model M1 --profile m0.5 --snippet-only --no-thinking --temperature 0
+        --max-turns 5 --max-tokens 1536 --out-dir outputs/m1_5t)
+  if [[ ! -f outputs/m1_5t/run_config.json ]]; then
+    python scripts/eval_qwen35_patcheval.py "${args[@]}" --limit 3
+  fi
+  python scripts/eval_qwen35_patcheval.py "${args[@]}" --resume
+  cat outputs/m1_5t/eval_summary.json
+)
+```
+
+**同题比较。** 下面的命令可以在同时保存两次完整输出的 AutoDL 或 Mac 项目根目录运行。两个目录都应有 `eval_summary.json` 和 `trajectories.jsonl`。保留原始文件供后续诊断。
+
+```bash
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+def load(folder, model):
+    p = Path("outputs") / folder
+    s = json.loads((p / "eval_summary.json").read_text())
+    expected = dict(model=model, profile="m0.5", mode="snippet_only", mock=False,
+                    enable_thinking=False, temperature=0, max_turns=5, max_tokens=1536,
+                    total_attempted=70, errors=0, skipped_missing_repo=0)
+    if any(s.get(k) != v for k, v in expected.items()):
+        raise SystemExit(f"{folder} 评测配置或完整性不符")
+    rows = [json.loads(line) for line in (p / "trajectories.jsonl").read_text().splitlines()]
+    by_id = {r["cve"]: r["valid_submission"] for r in rows}
+    if len(rows) != 70 or len(by_id) != 70 or sum(by_id.values()) != s["valid_submissions"]:
+        raise SystemExit(f"{folder} 轨迹与汇总不符")
+    print(folder, "有效提交", sum(by_id.values()), "标准 JSON", s["canonical_json_rate"],
+          "解析错误", s["parse_errors"], "总轮数", s["total_turns"])
+    return by_id
+
+a = load("m05_5t", "Qwen/Qwen3.5-4B")
+b = load("m1_5t", "M1")
+if a.keys() != b.keys():
+    raise SystemExit("题号不同，无法直接比较")
+gains = sorted(k for k in a if b[k] and not a[k])
+losses = sorted(k for k in a if a[k] and not b[k])
+print("新增有效提交", len(gains), gains)
+print("退化", len(losses), losses)
+print("有效提交率变化（百分点）", round(100 * (len(gains) - len(losses)) / len(a), 2))
+PY
+```
+
+M0.5 的有效提交为 31/70，标准 JSON 比例 88.39%，310 轮中有 36 次拒绝，19 题全程只读。结合[逐题分析](M05_5T_ANALYSIS.md)检查 M1 是否更早开始编辑，是否减少空提交和仅改变注释的补丁。有效提交无法证明功能与安全修复。结合独立留出集和完整仓库验证，再决定补充 SFT 示范还是进入 RL。

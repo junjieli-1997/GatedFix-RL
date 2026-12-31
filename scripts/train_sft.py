@@ -7,12 +7,26 @@ import json
 import math
 from pathlib import Path
 import random
+import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from gatedfix.env import parse_tool_call
 from gatedfix.protocol import SYSTEM_PROMPT
+
+
+def save_merged_model(model, tokenizer, base, output):
+    """Keep the base processor metadata needed by vLLM even for text-only requests."""
+    model.save_pretrained(output)
+    tokenizer.save_pretrained(output)
+    # This LoRA changes only text decoder layers. Keep the original processor
+    # files verbatim without requiring image/video dependencies during merging.
+    for name in ("preprocessor_config.json", "video_preprocessor_config.json",
+                 "processor_config.json", "chat_template.jinja"):
+        src, dst = Path(base) / name, output / name
+        if src.is_file() and not dst.exists():
+            shutil.copyfile(src, dst)
 
 
 def read_data(path):
@@ -114,8 +128,7 @@ def main():
         args.model, dtype=torch.bfloat16, local_files_only=True, use_kernels=False, device_map={"": 0})
     if args.merge_adapter:
         merged = PeftModel.from_pretrained(model, str(args.merge_adapter)).merge_and_unload(safe_merge=True)
-        merged.save_pretrained(args.out)
-        tok.save_pretrained(args.out)
+        save_merged_model(merged, tok, args.model, args.out)
         return
 
     # Only text decoder linear modules. Exclude the vision tower and the LM head.

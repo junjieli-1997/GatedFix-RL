@@ -28,6 +28,35 @@ class FakeTokenizer:
 
 
 class TestSFT(unittest.TestCase):
+    def test_merge_keeps_processor_files_without_replacing_export(self):
+        modules = {name: MagicMock() for name in ("torch", "peft", "transformers")}
+        merged = modules["peft"].PeftModel.from_pretrained.return_value.merge_and_unload.return_value
+        tokenizer = modules["transformers"].AutoTokenizer.from_pretrained.return_value
+
+        def save_model(path):
+            path.mkdir()
+            (path / "config.json").write_text('{"merged":true}')
+
+        merged.save_pretrained.side_effect = save_model
+        tokenizer.save_pretrained.side_effect = lambda path: (path / "chat_template.jinja").write_text("export")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, modules):
+            base = Path(tmp)
+            out = base / "M1"
+            configs = {"preprocessor_config.json": '{"image":1}',
+                       "video_preprocessor_config.json": '{"video":2}'}
+            for name, text in configs.items():
+                (base / name).write_text(text)
+            for name in ("config.json", "chat_template.jinja", "model.safetensors.index.json"):
+                (base / name).write_text("base")
+            args = ["train_sft.py", "--model", tmp, "--merge-adapter", "adapter", "--out", str(out)]
+            with patch.object(sys, "argv", args):
+                main()
+            for name, text in configs.items():
+                self.assertEqual((out / name).read_text(), text)
+            self.assertEqual((out / "config.json").read_text(), '{"merged":true}')
+            self.assertEqual((out / "chat_template.jinja").read_text(), "export")
+            self.assertFalse((out / "model.safetensors.index.json").exists())
+
     def test_local_model_load_disables_hub_kernels(self):
         modules = {name: MagicMock() for name in ("torch", "peft", "transformers")}
         transformers = modules["transformers"]

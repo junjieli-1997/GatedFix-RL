@@ -1,15 +1,18 @@
 # AutoDL 克隆实例后快速切换 SSH
 
-适用于本项目的 Mac 和 AutoDL，更新于 2026-12-30。旧实例 GPU 被占用时，优先在**同一地区**克隆。Mac 已有 `Host autodl`，保留这个别名，终端和 VS Code 都能继续用。
+[首次迁移、保存镜像和新实例挂载检查](./AUTODL_STORAGE.md)
 
-**最短路径**　克隆并开机 → 在 Mac 的 `~/.ssh/config` 修改 `autodl` 段的 `HostName` 和 `Port` → `ssh -a autodl` → 在新实例检查共享盘、Conda 和 GPU。免密正常就跳过第 3 节。
+适用于本项目的 Mac 和 AutoDL，更新于 2026-12-31。旧实例 GPU 被占用时，优先在**同一地区**克隆。Mac 已有 `Host autodl`，保留这个别名，终端和 VS Code 都能继续用。
+
+**最短路径**　克隆并开机 → 在 Mac 的 `~/.ssh/config` 修改 `autodl` 段的 `HostName` 和 `Port` → `ssh -a autodl` → 在新实例核对实际挂载、Conda 和 GPU。免密正常就跳过第 3 节。
 
 ## 1. AutoDL 控制台 · 克隆与取新地址
 
 1. 确认旧实例没有还需保存的训练进程或未落盘结果。原实例关机后，选择「克隆实例」，在同地区选择有空闲 GPU、支持文件存储的主机。先保留旧实例，等新实例验证通过再决定是否释放。
 2. 系统盘随克隆迁移。如果 `gatedfix` 位于系统盘，通常可以复用。若环境、缓存或未同步的 checkpoint 在 `/root/autodl-tmp`，按需勾选复制数据盘。克隆后需重新启动 vLLM、tmux 和训练进程。
-3. 项目和模型都在 `/root/autodl-fs`，同地区挂载相同文件存储即可复用。仅为这两个目录无需复制本地数据盘。跨地区时先确认文件迁移方案，避免在空目录中误建另一份仓库。
-4. 新实例开机后，复制**新实例**的 SSH 登录指令。下方是示例，请替换为控制台实际值。密码只在 SSH 交互提示中输入。
+3. 2026-12-31 新实例的 `/root/autodl-fs` 通过软链接指向 `/autodl-fs/data`，已挂载 `fuse.autofs`。旧实例的 `findmnt -T /root/autodl-fs` 显示 `/ overlay`，该路径下的项目和模型在系统盘。只有确认挂载了 AutoDL 文件存储，同地区其他实例才能共享该存储。启用挂载前先备份本地同名目录，挂载后原内容可能暂时不可见。跨地区时另行确认迁移方案。
+4. 普通关机保留系统盘和数据盘。释放实例会清空两者，连续关机 15 天也可能触发自动释放。若克隆时未勾选拷贝数据盘，趁原实例仍保留时用「跨实例拷贝数据」补拷。释放前核对新实例或 Mac 上的 adapter 权重、配置、训练日志和未推送的项目改动。
+5. 新实例开机后，复制**新实例**的 SSH 登录指令。下方是示例，请替换为控制台实际值。密码只在 SSH 交互提示中输入。
 
 ```bash
 ssh -p 12345 root@connect.example.com
@@ -17,7 +20,7 @@ ssh -p 12345 root@connect.example.com
 
 示例中 `HostName` 是 `connect.example.com`，`Port` 是 `12345`，`User` 是 `root`。两台实例可能使用同一域名和不同端口。
 
-参考 [AutoDL 同地区克隆](https://autodl.com/docs/migrate_instance_2/) 和 [文件存储挂载说明](https://autodl.com/docs/fs/)。
+参考 [AutoDL 实例数据保留](https://autodl.com/docs/instance_data/)、[AutoDL 同地区克隆](https://autodl.com/docs/migrate_instance_2/) 和 [文件存储挂载说明](https://autodl.com/docs/fs/)。
 
 ## 2. Mac · 切换现有别名
 
@@ -75,13 +78,14 @@ ssh -a -o BatchMode=yes autodl 'hostname && whoami'
 
 ## 4. 新实例 · 核对挂载、模型和 GPU
 
-在刚登录的 **AutoDL 终端** 中执行。先确认 `findmnt` 输出的目标为 `/root/autodl-fs`，并确认模型和项目都存在。若缺失，先看第 6 节。
+在刚登录的 **AutoDL 终端** 中执行。用 `findmnt -T` 确认两个路径的实际挂载点，再检查模型和项目。若目标为 `/` 且类型是 `overlay`，该路径随系统盘保存。若缺失，先看第 6 节。
 
 ```bash
 hostname
 nvidia-smi --query-gpu=name,memory.total,memory.free,driver_version --format=csv
-findmnt --mountpoint /root/autodl-fs
-df -h /root/autodl-fs
+findmnt -T /root/autodl-fs
+findmnt -T /root/autodl-tmp
+df -hT /root/autodl-fs /root/autodl-tmp
 ls -ld /root/autodl-fs/work/GatedFix-RL/.git
 ls -lh /root/autodl-fs/models/Qwen3.5-4B/{config.json,*.safetensors}
 conda env list
@@ -99,6 +103,8 @@ python -m pip show peft
 ```
 
 ## 5. Mac 推送到 GitHub，AutoDL 拉取更新
+
+**两端都有改动时，先按[双端同步指南](./GIT_SYNC.md)保存并合并两边的工作。** 本节适用于 Mac 已完成提交、AutoDL 没有独立改动的情况。
 
 ### 5.1 在 Mac 终端推送
 
@@ -156,7 +162,7 @@ python scripts/train_sft.py --check-data --data data/sft_pilot_502.jsonl
 | 连接超时或被拒绝 | 确认新实例已开机，用 `ssh -G autodl` 对照新端口和域名。Mac 可用 `ssh -av autodl` 查看连接过程 |
 | `Permission denied (publickey)` | 登录实例失败时检查第 3 节。只有 GitHub 拉取失败时，检查第 5 节的 Agent 和 GitHub 仓库权限 |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | 先停下并核验新实例和主机指纹。确认端点被重新分配后，仅清理对应地址和端口的旧记录，见下方命令 |
-| `/root/autodl-fs` 不存在或为空 | 检查地区、文件存储是否初始化、挂载是否启用和账号权限。按平台说明在没有运行中任务时重启，再核对挂载 |
+| `/root/autodl-fs` 不存在或为空 | 先比对新旧实例的挂载。若旧实例使用系统盘，先检查系统盘克隆结果和同名挂载是否遮挡文件。若旧实例使用文件存储，核对地区、初始化状态、挂载设置和账号权限 |
 | `gatedfix` 不存在 | 查 `conda env list` 和原环境路径。确认系统盘克隆完成，以及环境所在数据盘是否复制。暂缓在空目录重建 |
 | GPU 空闲但 CUDA 不可用 | 检查是否无卡启动、`nvidia-smi` 和当前 Python 路径。先比对原环境，再决定是否调整依赖 |
 
