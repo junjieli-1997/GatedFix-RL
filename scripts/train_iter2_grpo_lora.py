@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import math
 import random
@@ -47,6 +48,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from gatedfix.curriculum import EPS, Pools, classify, save_json
 from gatedfix.agent import SYSTEM_PROMPTS
 from gatedfix.data_prep import load_tasks_jsonl
 from gatedfix.env import RepairEnv, strip_thinking
@@ -87,6 +89,8 @@ class EpisodeRollout:
     is_overdefense: bool
     canonical_json_turns: int
     parse_errors: int
+    final_sha256: str
+    hidden_sast_clean: bool
 
 
 def save_merged_model(model, tokenizer, base: str | Path, output: Path) -> None:
@@ -248,69 +252,107 @@ def _gen_token_logprobs(model, prompt_ids: List[int], gen_ids: List[int]):
     return -F.cross_entropy(gen_logits, targets, reduction="none")
 
 
-def collect_one_rollout(
-    model,
-    tokenizer,
-    task: RepairTask,
-    scanner: FastSastScanner,
-    sandbox: LightweightSandbox,
-    profile: str,
-    reward_mode: str,
-    max_turns: int,
-    max_new_tokens: int,
-    max_ctx_len: int,
-    temperature: float,
-    enable_thinking: bool,
-    stop_token_ids: Sequence[int],
-    func_fail_penalty: float = -0.5,
-    overdefense_penalty: float = -0.6,
-    no_submit_penalty: float = -0.2,
-) -> EpisodeRollout:
-    """Run one multi-turn rollout directly with the active LoRA policy."""
+def generate_batch(model, tokenizer, prompts, budget, temperature, stop_ids):
+    """Left-pad only for generation. Keep the first stop token but no trailing padding."""
     import torch
 
-    with torch.no_grad():
-        return _collect_one_rollout_no_grad(
-            model=model,
-            tokenizer=tokenizer,
-            task=task,
-            scanner=scanner,
-            sandbox=sandbox,
-            profile=profile,
-            reward_mode=reward_mode,
-            max_turns=max_turns,
-            max_new_tokens=max_new_tokens,
-            max_ctx_len=max_ctx_len,
-            temperature=temperature,
-            enable_thinking=enable_thinking,
-            stop_token_ids=stop_token_ids,
-            func_fail_penalty=func_fail_penalty,
-            overdefense_penalty=overdefense_penalty,
-            no_submit_penalty=no_submit_penalty,
+    width = max(map(len, prompts))
+    padded = [[tokenizer.pad_token_id] * (width - len(p)) + p for p in prompts]
+    masks = [[0] * (width - len(p)) + [1] * len(p) for p in prompts]
+    model.config.use_cache = True
+    try:
+        out = model.generate(
+            input_ids=torch.tensor(padded, device=model.device),
+            attention_mask=torch.tensor(masks, device=model.device),
+            max_new_tokens=budget, do_sample=temperature > 0,
+            temperature=max(1e-5, temperature), top_p=0.95,
+            pad_token_id=tokenizer.pad_token_id, eos_token_id=list(stop_ids), use_cache=True,
         )
+        rows = out[:, width:].tolist()
+    finally:
+        model.config.use_cache = False
+    return [row[:next((i + 1 for i, token in enumerate(row) if token in stop_ids), len(row))]
+            for row in rows]
 
 
-def _collect_one_rollout_no_grad(
-    model,
-    tokenizer,
-    task: RepairTask,
-    scanner: FastSastScanner,
-    sandbox: LightweightSandbox,
-    profile: str,
-    reward_mode: str,
-    max_turns: int,
-    max_new_tokens: int,
-    max_ctx_len: int,
-    temperature: float,
-    enable_thinking: bool,
-    stop_token_ids: Sequence[int],
-    func_fail_penalty: float = -0.5,
-    overdefense_penalty: float = -0.6,
-    no_submit_penalty: float = -0.2,
-) -> EpisodeRollout:
+def drive_episodes(episodes, generate):
+    """Each coroutine owns a RepairEnv. Batch live turns with the same generation budget."""
+    results = [None] * len(episodes)
+    pending = dict.fromkeys(range(len(episodes)))
+    while pending:
+        buckets = {}
+        for i, response in pending.items():
+            try:
+                prompt, budget = episodes[i].send(response)
+            except StopIteration as done:
+                results[i] = done.value
+            else:
+                buckets.setdefault(budget, []).append((i, prompt))
+        pending = {}
+        for budget, batch in buckets.items():
+            rows = generate([p for _, p in batch], budget)
+            if len(rows) != len(batch):
+                raise RuntimeError("Wrong generation batch size")
+            pending.update((i, row) for (i, _), row in zip(batch, rows))
+    return results
+
+
+def collect_group(model, tokenizer, task, scanner, sandbox, args, stop_ids):
     import torch
 
     model.eval()
+    def generate(prompts, budget):
+        return generate_batch(model, tokenizer, prompts, budget, args.temperature, stop_ids)
+
+    group = []
+    with torch.no_grad():
+        while len(group) < args.group_size:
+            size = min(args.rollout_batch_size, args.group_size - len(group))
+            episodes = [
+                rollout_episode(tokenizer, task, scanner, sandbox, args.profile, args.reward_mode,
+                                args.max_turns, args.max_new_tokens, args.max_ctx_len,
+                                args.enable_thinking, stop_ids, args.func_fail_penalty,
+                                args.overdefense_penalty, args.no_submit_penalty)
+                for _ in range(size)
+            ]
+            group.extend(drive_episodes(episodes, generate))
+    return group
+
+
+def prepare_logprobs(model, groups):
+    """No parameter changes during collection. Skip both forward passes on filtered turns."""
+    import torch
+
+    model.eval()
+    with torch.no_grad():
+        for group, advantages in groups:
+            for ep, adv in zip(group, advantages):
+                if abs(adv) < EPS:
+                    continue
+                for tr in ep.turn_rollouts:
+                    if tr.truncated or not tr.gen_ids:
+                        continue
+                    tr.old_logps = _gen_token_logprobs(model, tr.prompt_ids, tr.gen_ids).cpu().tolist()
+                    with model.disable_adapter():
+                        tr.ref_logps = _gen_token_logprobs(model, tr.prompt_ids, tr.gen_ids).cpu().tolist()
+
+
+def rollout_episode(
+    tokenizer,
+    task: RepairTask,
+    scanner: FastSastScanner,
+    sandbox: LightweightSandbox,
+    profile: str,
+    reward_mode: str,
+    max_turns: int,
+    max_new_tokens: int,
+    max_ctx_len: int,
+    enable_thinking: bool,
+    stop_token_ids: Sequence[int],
+    func_fail_penalty: float = -0.5,
+    overdefense_penalty: float = -0.6,
+    no_submit_penalty: float = -0.2,
+):
     env = RepairEnv(
         task,
         profile=profile,
@@ -340,35 +382,18 @@ def _collect_one_rollout_no_grad(
         if len(prompt_ids) >= max_ctx_len - 64:
             break
 
-        inp = torch.tensor([prompt_ids], dtype=torch.long, device=model.device)
         gen_budget = min(max_new_tokens, max_ctx_len - len(prompt_ids))
-        model.config.use_cache = True
-        out_ids = model.generate(
-            input_ids=inp,
-            max_new_tokens=gen_budget,
-            do_sample=(temperature > 0.0),
-            temperature=max(1e-5, temperature),
-            top_p=0.95,
-            pad_token_id=tokenizer.pad_token_id,
-            eos_token_id=list(stop_token_ids),
-            use_cache=True,
-        )[0]
-        gen_ids = out_ids[len(prompt_ids) :].tolist()
+        gen_ids = yield prompt_ids, gen_budget
         if not gen_ids:
             break
 
         truncated = len(gen_ids) >= gen_budget and gen_ids[-1] not in stop_set
-        model.config.use_cache = False
-        old_lp = _gen_token_logprobs(model, prompt_ids, gen_ids).cpu().tolist()
-        with model.disable_adapter():
-            ref_lp = _gen_token_logprobs(model, prompt_ids, gen_ids).cpu().tolist()
-
         turn_rollouts.append(
             TurnRollout(
                 prompt_ids=prompt_ids,
                 gen_ids=gen_ids,
-                old_logps=old_lp,
-                ref_logps=ref_lp,
+                old_logps=[],
+                ref_logps=[],
                 truncated=truncated,
             )
         )
@@ -428,11 +453,74 @@ def _collect_one_rollout_no_grad(
         syntax_ok=rb.syntax_ok,
         func_passed=func_passed,
         sast_clean=rb.sast_clean,
+        hidden_sast_clean=rb.hidden_sast_clean,
         anti_hack_passed=rb.anti_hack.passed,
         is_overdefense=is_overdefense,
         canonical_json_turns=canonical_json_turns,
         parse_errors=parse_errors,
+        final_sha256=hashlib.sha256(json.dumps(env.curr_files, sort_keys=True).encode()).hexdigest(),
     )
+
+
+def group_record(task, group):
+    return dict(task_id=task.task_id, cwe=task.cwe_id,
+                rewards=[ep.reward for ep in group],
+                final_sha256=[ep.final_sha256 for ep in group],
+                submitted=[ep.submitted for ep in group],
+                func_passed=[ep.func_passed for ep in group],
+                sast_clean=[ep.sast_clean for ep in group],
+                hidden_sast_clean=[ep.hidden_sast_clean for ep in group],
+                anti_hack_passed=[ep.anti_hack_passed for ep in group],
+                truncated=[any(t.truncated for t in ep.turn_rollouts) for ep in group])
+
+
+def initialize_pools(args, tasks, collect, out_dir):
+    import torch
+
+    pools = Pools(tasks)
+    config = {k: getattr(args, k) for k in (
+        "model", "group_size", "profile", "reward_mode", "temperature", "max_turns",
+        "max_ctx_len", "max_new_tokens", "enable_thinking", "func_fail_penalty",
+        "overdefense_penalty", "no_submit_penalty", "seed")}
+    config["tasks_sha256"] = hashlib.sha256(Path(args.tasks).read_bytes()).hexdigest()
+    path = out_dir / "m1_pools.json"
+    if args.pool_seed:
+        pools.load_seed(args.pool_seed, config)
+    else:
+        if path.exists():
+            pools.load_seed(path, config, partial=True)
+            data = json.loads(path.read_text())
+        else:
+            data = dict(phase="m1", config=config, rewards={}, diagnostics={})
+        for index, task in enumerate(tasks):
+            if task.task_id in pools.labels:
+                continue
+            torch.manual_seed(args.seed + index + 1)
+            start = time.perf_counter()
+            info = group_record(task, collect(task))
+            info["seconds"] = round(time.perf_counter() - start, 3)
+            rewards = info.pop("rewards")
+            pools.observe(task.task_id, rewards)
+            data["rewards"][task.task_id] = rewards
+            data["diagnostics"][task.task_id] = info
+            data["by_cwe"] = pools.summary()
+            save_json(path, data)
+            print(f"M1 probe {index+1}/{len(tasks)} {task.task_id} {rewards}", flush=True)
+    torch.manual_seed(args.seed)
+    print("M1_POOLS", json.dumps(pools.summary()), flush=True)
+    return pools
+
+
+def advantages(group):
+    rewards = [ep.reward for ep in group]
+    if classify(rewards) != "boundary":
+        return None
+    mean = sum(rewards) / len(group)
+    advs = [r - mean for r in rewards]
+    if any(abs(a) >= EPS and any(not t.truncated and t.gen_ids for t in ep.turn_rollouts)
+           for ep, a in zip(group, advs)):
+        return advs
+    return None
 
 
 def validate_tasks_and_tokenizer(
@@ -497,7 +585,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--smoke-test", action="store_true", help="3-step pre-RL smoke test with VRAM & timing projection")
     parser.add_argument("--toy-check", action="store_true", help="10-step sanity check on iter0_seed_tasks.jsonl")
     parser.add_argument("--merge-adapter", type=Path, help="Merge saved LoRA adapter into --out-dir and exit")
-    parser.add_argument("--steps", type=int, default=60, help="Total RL optimization steps")
+    parser.add_argument("--steps", type=int, default=60, help="Maximum sampling attempts")
     parser.add_argument("--tasks-per-step", type=int, default=4, help="Prompts sampled per optimization step")
     parser.add_argument("--group-size", type=int, default=4, help="Rollouts G per prompt (4-6 recommended)")
     parser.add_argument("--max-turns", type=int, default=5)
@@ -514,6 +602,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--kl-coef", type=float, default=0.002)
     parser.add_argument("--save-every", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--sampler", choices=["uniform", "pool", "pool-cwe"], default="uniform")
+    parser.add_argument("--init-pools-only", action="store_true", help="Probe all training tasks with the frozen base")
+    parser.add_argument("--pool-seed", type=Path, help="Shared m1_pools.json for paired runs")
+    parser.add_argument("--rollout-batch-size", type=int, default=1, help="Concurrent generations per task")
+    parser.add_argument("--target-updates", type=int, help="Stop after this many optimizer steps or --steps attempts")
+    parser.add_argument("--max-groups", type=int, help="Total training group budget, excluding frozen M1 probes")
+    parser.add_argument("--target-groups", type=int, default=2)
+    parser.add_argument("--candidate-cap", type=int, default=16, help="Maximum pool draws per attempt")
     return parser
 
 
@@ -525,7 +621,8 @@ def main() -> None:
         args.steps = 3
         args.tasks_per_step = 2
         args.group_size = 4
-        args.max_new_tokens = min(args.max_new_tokens, 1024)
+        if not (args.pool_seed or args.init_pools_only):
+            args.max_new_tokens = min(args.max_new_tokens, 1024)
         args.save_every = 3
     elif args.toy_check:
         args.tasks = str(DEFAULT_SEED_TASKS)
@@ -534,6 +631,17 @@ def main() -> None:
         args.group_size = 4
         args.save_every = 10
 
+    if min(args.steps, args.save_every, args.tasks_per_step, args.rollout_batch_size,
+           args.target_groups, args.candidate_cap) < 1 or args.group_size < 2:
+        parser.error("Positive budgets and group-size >= 2 required")
+    if args.max_groups is not None and args.max_groups < 1:
+        parser.error("max-groups must be positive")
+    if args.target_updates is not None and args.target_updates < 1:
+        parser.error("target-updates must be positive")
+    if args.pool_seed and (args.init_pools_only or args.sampler == "uniform"):
+        parser.error("--pool-seed requires pool or pool-cwe training")
+    if args.sampler != "uniform" and not (args.init_pools_only or args.pool_seed):
+        parser.error("Run --init-pools-only first and supply --pool-seed")
     if args.check_only:
         tasks = load_tasks_jsonl(args.tasks)
         validate_tasks_and_tokenizer(
@@ -593,6 +701,8 @@ def main() -> None:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = out_dir / "train_metrics.jsonl"
+    if metrics_path.exists() or ((out_dir / "run_config.json").exists() and not args.init_pools_only):
+        parser.error("Use a fresh training output directory")
     (out_dir / "run_config.json").write_text(
         json.dumps(vars(args), default=str, indent=2) + "\n",
         encoding="utf-8",
@@ -635,6 +745,18 @@ def main() -> None:
     scanner = FastSastScanner(use_real_detectors=True)
     sandbox = LightweightSandbox(timeout_sec=3.0)
 
+    def collect(task):
+        return collect_group(model, tokenizer, task, scanner, sandbox, args, stop_token_ids)
+
+    pools = None
+    if args.init_pools_only or args.pool_seed:
+        if any(t.security_tests or t.metadata.get("split", "train") != "train" for t in tasks):
+            parser.error("Pool sampling requires training tasks without held-out security tests")
+        pools = initialize_pools(args, tasks, collect, out_dir)
+        if args.init_pools_only:
+            return
+
+    update_step = sampled_groups = last_saved = 0
     step_rows: List[Dict] = []
     global_peak_alloc_gib = 0.0
     global_peak_reserved_gib = 0.0
@@ -643,7 +765,15 @@ def main() -> None:
     for step in range(1, args.steps + 1):
         torch.cuda.reset_peak_memory_stats()
         t0 = time.perf_counter()
-        batch_tasks = rng.sample(tasks, k=args.tasks_per_step) if len(tasks) >= args.tasks_per_step else rng.choices(tasks, k=args.tasks_per_step)
+        batch_tasks = []
+        if pools:
+            limit = min(args.candidate_cap, len(tasks))
+        else:
+            limit = args.tasks_per_step
+            baseline = rng.sample(tasks, limit) if len(tasks) >= limit else rng.choices(tasks, k=limit)
+
+        if args.max_groups is not None:
+            limit = min(limit, args.max_groups - sampled_groups)
 
         valid_groups: List[Tuple[List[EpisodeRollout], List[float]]] = []
         all_rewards: List[float] = []
@@ -658,28 +788,14 @@ def main() -> None:
 
         # 1) Multi-turn Rollout Phase
         t_roll0 = time.perf_counter()
-        for task in batch_tasks:
-            group: List[EpisodeRollout] = []
-            for _ in range(args.group_size):
-                ep = collect_one_rollout(
-                    model=model,
-                    tokenizer=tokenizer,
-                    task=task,
-                    scanner=scanner,
-                    sandbox=sandbox,
-                    profile=args.profile,
-                    reward_mode=args.reward_mode,
-                    max_turns=args.max_turns,
-                    max_new_tokens=args.max_new_tokens,
-                    max_ctx_len=args.max_ctx_len,
-                    temperature=args.temperature,
-                    enable_thinking=args.enable_thinking,
-                    stop_token_ids=stop_token_ids,
-                    func_fail_penalty=args.func_fail_penalty,
-                    overdefense_penalty=args.overdefense_penalty,
-                    no_submit_penalty=args.no_submit_penalty,
-                )
-                group.append(ep)
+        used = set()
+        for i in range(limit):
+            task = pools.pick(rng, used, args.sampler == "pool-cwe") if pools else baseline[i]
+            batch_tasks.append(task)
+            used.add(task.task_id)
+            group_start = time.perf_counter()
+            group = collect(task)
+            for ep in group:
                 all_rewards.append(ep.reward)
                 all_turns.append(len(ep.turns))
                 total_turn_sum += len(ep.turns)
@@ -694,14 +810,22 @@ def main() -> None:
                 if not ep.anti_hack_passed:
                     anti_hack_fails += 1
 
-            rewards_g = [x.reward for x in group]
-            # DAPO Dynamic Sampling: skip flat groups (zero gradient signal)
-            if max(rewards_g) - min(rewards_g) < 1e-6:
-                continue
-            # Dr. GRPO Advantage: r_k - mean(r) (NO std division)
-            mean_r = sum(rewards_g) / len(rewards_g)
-            advs_g = [r - mean_r for r in rewards_g]
-            valid_groups.append((group, advs_g))
+            info = group_record(task, group)
+            info["seconds"] = round(time.perf_counter() - group_start, 3)
+            advs = advantages(group)
+            info.update(attempt_step=step, policy_update=update_step, trainable=advs is not None)
+            if pools:
+                info["before"] = pools.labels[task.task_id]
+                pools.observe(task.task_id, info["rewards"])
+                info["after"] = pools.labels[task.task_id]
+            with (out_dir / "groups.jsonl").open("a") as f:
+                f.write(json.dumps(info) + "\n")
+            if advs is not None:
+                valid_groups.append((group, advs))
+            if pools and len(valid_groups) >= args.target_groups:
+                break
+        sampled_groups += len(batch_tasks)
+        prepare_logprobs(model, valid_groups)
         rollout_sec = time.perf_counter() - t_roll0
 
         # 2) Policy Update Phase (Per-Turn Exact Dr. GRPO + DAPO Clip-Higher + Step-Delta Weighting)
@@ -724,6 +848,7 @@ def main() -> None:
                     if not tr.truncated:
                         batch_active_tokens += len(tr.gen_ids)
 
+        did_update = False
         if valid_groups and batch_active_tokens > 0:
             for group, advs_g in valid_groups:
                 for ep, adv in zip(group, advs_g):
@@ -764,6 +889,8 @@ def main() -> None:
             if not math.isfinite(grad_norm_val):
                 raise RuntimeError(f"Non-finite grad_norm at step {step}: {grad_norm_val}")
             optimizer.step()
+            update_step += 1
+            did_update = True
             optimizer.zero_grad(set_to_none=True)
 
         update_sec = time.perf_counter() - t_upd0
@@ -775,7 +902,11 @@ def main() -> None:
 
         n_rollouts = max(1, len(all_rewards))
         row = {
-            "step": step,
+            "step": step, "attempt_step": step, "update_step": update_step,
+            "did_update": did_update, "sampled_groups": sampled_groups,
+            "candidate_groups": len(batch_tasks), "valid_groups": len(valid_groups),
+            "skip_reason": None if did_update else "no_trainable_group",
+            "pools_by_cwe": pools.summary() if pools else None,
             "reward_mean": round(sum(all_rewards) / n_rollouts, 4),
             "valid_group_ratio": round(len(valid_groups) / max(1, len(batch_tasks)), 3),
             "submit_rate": round(submitted_cnt / n_rollouts, 3),
@@ -799,7 +930,7 @@ def main() -> None:
         with metrics_path.open("a", encoding="utf-8") as mf:
             mf.write(json.dumps(row) + "\n")
         print(
-            f"[Step {step:03d}/{args.steps}] R={row['reward_mean']:+.3f} | "
+            f"[Attempt {step:03d}/{args.steps} Update {update_step}] R={row['reward_mean']:+.3f} | "
             f"func={row['func_pass_rate']:.2f} | overdef={row['overdefense_rate']:.2f} | "
             f"sub={row['submit_rate']:.2f} | json={row['canonical_json_rate']:.2f} | "
             f"vgrp={row['valid_group_ratio']:.2f} | kl={row['kl']:.4f} | "
@@ -808,17 +939,26 @@ def main() -> None:
             flush=True,
         )
 
-        if step % args.save_every == 0 or step == args.steps:
-            ckpt = out_dir / f"lora_step_{step:03d}"
+        reached = args.target_updates is not None and update_step >= args.target_updates
+        exhausted = args.max_groups is not None and sampled_groups >= args.max_groups
+        final = reached or exhausted or step == args.steps
+        by_update = pools is not None or args.target_updates is not None
+        count = update_step if by_update else step
+        if count > last_saved and (count % args.save_every == 0 or final):
+            prefix = "lora_update" if by_update else "lora_step"
+            ckpt = out_dir / f"{prefix}_{count:03d}"
             model.save_pretrained(ckpt)
             tokenizer.save_pretrained(ckpt)
+            last_saved = count
             print(f"  Saved LoRA checkpoint -> {ckpt}", flush=True)
+        if final:
+            break
 
     total_wall_sec = time.perf_counter() - run_t0
     avg_step_sec = sum(r["step_sec"] for r in step_rows) / max(1, len(step_rows))
     avg_rollout_sec = sum(r["rollout_sec"] for r in step_rows) / max(1, len(step_rows))
     avg_update_sec = sum(r["update_sec"] for r in step_rows) / max(1, len(step_rows))
-    rollouts_per_step = args.tasks_per_step * args.group_size
+    rollouts_per_step = sampled_groups * args.group_size / len(step_rows)
     sec_per_rollout = avg_step_sec / max(1, rollouts_per_step)
 
     run_summary = {
@@ -827,6 +967,12 @@ def main() -> None:
         "reward_mode": args.reward_mode,
         "step_delta_weighting": args.step_delta_weighting,
         "steps_completed": len(step_rows),
+        "updates": update_step, "sampled_groups": sampled_groups,
+        "valid_groups": sum(r["valid_groups"] for r in step_rows),
+        "active_tokens": sum(r["active_tokens"] for r in step_rows),
+        "stop_reason": "target_updates" if reached else ("group_limit" if exhausted else "attempt_limit"),
+        "sampler": args.sampler,
+        "updates_per_hour": 3600 * update_step / total_wall_sec,
         "rollouts_per_step": rollouts_per_step,
         "model_load_sec": round(load_sec, 1),
         "total_wall_sec": round(total_wall_sec, 1),

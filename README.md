@@ -1,6 +1,6 @@
 # GatedFix-RL
 
-[AutoDL 环境与进度](./docs/AUTODL_ENV.md) · [当前待办](./docs/TODO.md) · [M0.5 与 M1 的 Func-Sec@1 对照](./docs/FUNC_SEC_164.md) · [通过 GitHub 同步到 AutoDL 并启动 SFT](./AUTODL_M05_SFT.md) · PatchEval defaults to `--profile m0.5` (JSON). Select `--profile route1` for pure XML with CWE-targeted ReaL scanning or `--profile m0` for the original baseline.
+[M3 动态采样与 CWE 对照](./docs/M3_POOLS.md) · [AutoDL 环境与进度](./docs/AUTODL_ENV.md) · [当前待办](./docs/TODO.md) · [M0.5 与 M1 的 Func-Sec@1 对照](./docs/FUNC_SEC_164.md) · [通过 GitHub 同步到 AutoDL 并启动 SFT](./AUTODL_M05_SFT.md) · PatchEval defaults to `--profile m0.5` (JSON). Select `--profile route1` for pure XML with CWE-targeted ReaL scanning or `--profile m0` for the original baseline.
 
 **Low-cost, iterative multi-turn Agentic RL for vulnerability repair with functionality-gated dual rewards.**
 
