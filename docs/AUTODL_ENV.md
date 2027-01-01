@@ -2,7 +2,7 @@
 
 [首次迁移、保存镜像和新实例挂载检查](./AUTODL_STORAGE.md)
 
-更新于 2026-12-31。写训练脚本、评测命令和实验报告前，先核对本页。路径、显卡和文末的 `pip list` 来自用户提供的 AutoDL 信息。实验进度依据本地仓库记录和用户提供的 AutoDL 终端输出。当前未直接登录远端核验。
+更新于 2027-01-01。写训练脚本、评测命令和实验报告前，先核对本页。路径、显卡和文末的 `pip list` 来自用户提供的 AutoDL 信息。实验进度依据本地仓库记录、Mac 本地 Docker 判分结果和用户提供的 AutoDL 终端输出。
 
 [克隆实例与 SSH 切换](./AUTODL_SSH.md) · [下一步与 SFT 命令](./TODO.md) · [M0.5 推理操作手册](../AUTODL_M05_SFT.md)
 
@@ -206,8 +206,8 @@ python -m pip check
 | 共享盘权重 | 2026-12-31 已校验 | `runs/sft-m1-akvaQe/model/adapter/` 已有 496M 权重。共享盘 `/root/autodl-fs/models/M1-akvaQe/` 占用 8.5G，与合并源目录执行 `rsync -rlnci` 后无差异，用户确认 `BACKUP_OK` |
 | SecCodePLT+ 划分 | 2026-12-31 ID 检查通过 | AutoDL 输出 `DATA_CHECK_OK`。原始训练集、留出集和 SFT 集分别有 655、164、419 个唯一 ID。两份训练集各自与留出集的 ID 交集均为 0。尚未检查内容近重复或测量 Func-Sec@1 |
 | AutoDL 轨迹复核 | 2026-12-31 通过 | 两次回放的 `observation_mismatch_cases` 均为空。有效提交分别为 31 和 50，拒绝次数分别为 36 和 5，与 [Mac 分析](./M1_5T_ANALYSIS.md)一致 |
-| GRPO 环境检查 | 2026-12-31 基础检查通过 | `train_iter2_grpo_lora.py --help` 正常显示参数。未加载 M1、采样或执行优化。现有脚本固定使用 Route 1 XML，待适配 M0.5 JSON |
-| SecCodePLT+ 独立评测 | 用户确认双模型推理结束，待核对文件和判分 | 164 题、391 个功能用例和 346 个安全用例。原 Mac 连接 Docker 时缺少可用 socket，换机从[取回预测及判分](./FUNC_SEC_164.md#3-mac-取回两份结果并判分)继续 |
+| GRPO 环境检查 | 2027-01-01 协议已对齐 M0.5 JSON | `train_iter2_grpo_lora.py` 已对齐 M0.5 JSON、强化功能失败惩罚并内置 `--smoke-test`；下一步在 AutoDL 执行 3 步冒烟测试记录耗时与显存峰值 |
+| SecCodePLT+ 独立评测 | **2027-01-01 Docker 隔离判分已完成** | 提交 `e1c918c`，镜像 `sha256:a81857ad...`，`complete_164=true`，`provisional=false`，Reference 164/164；**M0.5**：有效提交 145/164、Func@1 68.90%（113/164）、Func-Sec@1 57.32%（94/164）；**M1**：有效提交 151/164、Func@1 71.95%（118/164）、Func-Sec@1 66.46%（109/164，**+9.15 pp**）；详见 [FUNC_SEC_164.md](./FUNC_SEC_164.md) |
 
 ### 正式 SFT 训练记录
 

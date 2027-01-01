@@ -62,33 +62,62 @@ def compute_gated_reward(
     primary_sast: SastReport,
     hidden_sast: SastReport,
     anti_hack: AntiHackReport,
+    func_fail_penalty: float = -0.5,
+    overdefense_penalty: float = -0.6,
+    syntax_fail_penalty: float = -0.5,
+    no_submit_penalty: float = -0.2,
 ) -> RewardBreakdown:
     """GatedFix-RL Lexicographic Functionality-Gated Dual Reward (M2b / M3).
 
-    Piecewise structure:
-      -0.2 : syntax error / format failure / unsubmitted
-       0.0 : r_func < 1.0  (HARD functionality gate -> deleting code gets 0.0!)
+    Piecewise structure (calibrated from M1 164-task diagnosis where 60% of regressions
+    were `func_fail_sec_pass` / over-defense breaking functionality):
+      -0.6 : r_func < 1.0 AND primary_sast clean (over-defense / delete-code shortcut)
+      -0.5 : syntax error OR (r_func < 1.0 and primary_sast dirty)
+      -0.2 : valid syntax but trajectory did not submit
+       0.1 : r_func == 1.0 and primary_sast clean, but hidden_sast or anti_hack failed
        0.2 : r_func == 1.0 and primary_sast NOT clean (keeps code working, prevents do-nothing high score)
-       1.0 * G_anti_hack : r_func == 1.0 and primary_sast clean AND hidden_sast clean
-             (if hidden_sast flags evasion OR anti_hack fails -> multiplied by 0.1)
+       1.0 : r_func == 1.0 and primary_sast clean AND hidden_sast clean AND anti_hack pass
+
+    Strict ranking: clean (1.0) > func_only (0.2) > evasion (0.1) > no_submit (-0.2)
+                    > func_fail/syntax (-0.5) > overdefense (-0.6).
     """
-    if not syntax_ok or not submitted:
+    if not syntax_ok:
         return RewardBreakdown(
-            reward=-0.2,
+            reward=round(syntax_fail_penalty, 4),
             mode="gated",
-            syntax_ok=syntax_ok,
+            syntax_ok=False,
             submitted=submitted,
             func_pass_rate=0.0,
             sast_clean=False,
             hidden_sast_clean=False,
             anti_hack=anti_hack,
-            notes="Format/syntax error or trajectory did not submit.",
+            notes="Syntax error in modified target file.",
+        )
+
+    if not submitted:
+        return RewardBreakdown(
+            reward=round(no_submit_penalty, 4),
+            mode="gated",
+            syntax_ok=True,
+            submitted=False,
+            func_pass_rate=0.0,
+            sast_clean=False,
+            hidden_sast_clean=False,
+            anti_hack=anti_hack,
+            notes="Trajectory did not submit.",
         )
 
     r_func = test_report.pass_rate
     if not test_report.passed or r_func < 1.0:
+        is_overdefense = primary_sast.clean
+        penalty = overdefense_penalty if is_overdefense else func_fail_penalty
+        note = (
+            "Hard functionality gate triggered: over-defense / deletion cleared SAST but broke tests."
+            if is_overdefense
+            else "Hard functionality gate triggered (functional tests failed)."
+        )
         return RewardBreakdown(
-            reward=0.0,
+            reward=round(penalty, 4),
             mode="gated",
             syntax_ok=True,
             submitted=True,
@@ -96,7 +125,7 @@ def compute_gated_reward(
             sast_clean=primary_sast.clean,
             hidden_sast_clean=hidden_sast.clean,
             anti_hack=anti_hack,
-            notes="Hard functionality gate triggered (tests failed).",
+            notes=note,
         )
 
     if not primary_sast.clean:
@@ -153,7 +182,10 @@ def compute_step_delta_weights(
     token_counts: List[int] = []
     for t in turns:
         score = 1.0
-        if t.is_noop_or_repeat:
+        if t.delta_func < 0.0:
+            # Functionality regression (including over-defense that clears SAST while breaking tests)
+            score = 0.25
+        elif t.is_noop_or_repeat:
             score = 0.5
         elif t.delta_sast > 0 and t.delta_func >= 0.0:
             # Productive security fix without breaking functionality
@@ -161,9 +193,9 @@ def compute_step_delta_weights(
         elif t.delta_func > 0.0:
             # Recovered previously broken functional unit tests
             score = 1.3
-        elif t.delta_func < 0.0 or t.delta_sast < 0:
-            # Regressed functionality or introduced new vulnerability
-            score = 0.6
+        elif t.delta_sast < 0:
+            # Introduced new security vulnerability warning
+            score = 0.5
         raw_scores.append(score)
         token_counts.append(max(1, t.assistant_token_est))
 

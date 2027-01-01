@@ -104,7 +104,7 @@ class TestIter0Core(unittest.TestCase):
         t_add2 = run_episode(RepairEnv(sqli), ScriptedMockBackend(del_code), reward_mode="additive")
         t_gate2 = run_episode(RepairEnv(sqli), ScriptedMockBackend(del_code), reward_mode="gated")
         self.assertEqual(t_add2.reward_breakdown.reward, 0.75)  # Additive gets 0.5 SAST + 0.25 partial func!
-        self.assertEqual(t_gate2.reward_breakdown.reward, 0.0)  # Hard functionality gate -> 0.0!
+        self.assertEqual(t_gate2.reward_breakdown.reward, -0.6)  # Strong over-defense / deletion functionality penalty!
 
         # Genuine parameterized query repair
         honest = [

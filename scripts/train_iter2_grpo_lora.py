@@ -1,53 +1,66 @@
 #!/usr/bin/env python3
 """Iter 2-3: Self-contained Multi-Turn LoRA Dr. GRPO + DAPO + Step-Level Delta Weighting trainer.
 
-Built specifically to run cleanly on a SINGLE RTX 6000D (84GB) / A800 (80GB) with
-`Qwen3.5-4B` (avoiding verl/vllm version conflicts on Blackwell sm_120a + qwen3_5).
+Aligned to the M0.5 JSON protocol used by M1 SFT (`scripts/train_sft.py`) and the 164-task
+SecCodePLT+ Docker evaluation (`scripts/eval_func_sec.py`), and built specifically to run cleanly
+on a SINGLE RTX 6000D (84GB) / A800 (80GB) with `Qwen3.5-4B` (including `M1-akvaQe`).
 
 Implements ALL experimental variants via CLI flags:
+  - Pre-RL Smoke Test                 : --smoke-test (3 steps, 2 tasks/step, G=4, VRAM/time report)
+  - Offline Check (no GPU needed)     : --check-only (validates tasks, tokenizer, NoThink template)
   - M2a (ReaL Additive Baseline)      : --reward-mode additive
-  - M2b (Gated + Anti-Hacking)        : --reward-mode gated
+  - M2b (Gated + Strong Func Penalty) : --reward-mode gated
   - M3  (+ Step-Level Delta Weighting): --reward-mode gated --step-delta-weighting
-  - 10-step Toy Sanity Check          : --toy-check (uses data/iter0_seed_tasks.jsonl)
+  - Merge LoRA for vLLM eval          : --merge-adapter <adapter_dir> --out-dir <merged_dir>
 
-Algorithm & Prefix-Exactness Guarantees:
-  1. Per-Turn Exact Causal Conditioning: each turn k stores its exact `(prompt_ids, gen_ids)`
-     so logprobs match generation-time context 100% identically even when Qwen3.5's chat template
-     strips prior `<think>` blocks between turns (zero prefix mismatch!).
-  2. Strict Assistant-Only Loss Masking: policy gradient & KL are computed ONLY on `gen_ids`
-     (observation and prompt tokens are never included in the loss).
-  3. Dr. GRPO: token-level loss aggregation + advantage A_k = r_k - mean(r) (NO std division).
-  4. DAPO: asymmetric Clip-Higher (eps_low=0.2, eps_high=0.28) + dynamic sampling (skip flat groups).
-  5. Zero-Extra-VRAM Reference KL: uses PEFT's `model.disable_adapter()` to compute reference
-     logprobs without loading a second 4B model copy in VRAM.
-  6. Out-of-Group Step-Level Delta Weighting (`compute_step_delta_weights`): multiplies each turn's
-     loss by its delta progress weight outside group advantage normalization.
+Algorithm & Protocol-Alignment Guarantees:
+  1. Exact M0.5 Protocol Parity: uses `profile="m0.5"`, `SYSTEM_PROMPTS["m0.5"]`, `enable_thinking=False`,
+     `max_turns=5`, `<|im_end|>` stop token check, and `<observation>...</observation>` turns —
+     identical to `train_sft.py` and `eval_func_sec.py`.
+  2. Exact Qwen3.5 Offline Loading & Decoder-Only LoRA: loads `Qwen3_5ForConditionalGeneration` with
+     `local_files_only=True, use_kernels=False` and attaches LoRA ONLY to `.language_model.layers.`
+     linear projections (excluding vision tower and LM head).
+  3. Per-Turn Exact Causal Conditioning: each turn stores `(prompt_ids, gen_ids)` so logprobs match
+     generation-time context 100% identically.
+  4. Strict Assistant-Only Loss Masking + Dr. GRPO (no std division) + DAPO Clip-Higher & Dynamic
+     Sampling + Zero-Extra-VRAM Reference KL via `model.disable_adapter()`.
+  5. Stronger Functionality Failure Penalty: over-defense (`func_fail & sast_clean`) receives `-0.6`,
+     general functional failure receives `-0.5`, and comment/AST-noop edits cannot earn `1.0`.
+  6. CWE-Targeted Backend Reward Verifier: keeps online `run_sast` identical to M0.5 (`target_cwe=None`),
+     while backend reward & step-delta SAST check all 12 SecCodePLT+ CWEs with `target_cwe=task.cwe_id`.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import math
 import random
+import shutil
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Tuple
-
-import torch
-import torch.nn.functional as F
+from typing import Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from gatedfix.agent import ROUTE1_SYSTEM_PROMPT
+from gatedfix.agent import SYSTEM_PROMPTS
 from gatedfix.data_prep import load_tasks_jsonl
 from gatedfix.env import RepairEnv, strip_thinking
-from gatedfix.rewards import compute_step_delta_weights
-from gatedfix.sandbox import LightweightSandbox
-from gatedfix.sast_scanner import FastSastScanner
-from gatedfix.schemas import RepairTask, TurnRecord
+from gatedfix.rewards import (
+    compute_additive_reward,
+    compute_gated_reward,
+    compute_step_delta_weights,
+)
+from gatedfix.sandbox import LightweightSandbox, check_syntax
+from gatedfix.sast_scanner import FastSastScanner, check_anti_hacking
+from gatedfix.schemas import RepairTask, RewardBreakdown, TurnRecord
+
+DEFAULT_RL_TASKS = ROOT / "data/rl_train_tasks.jsonl"
+DEFAULT_SEED_TASKS = ROOT / "data/iter0_seed_tasks.jsonl"
 
 
 @dataclass
@@ -61,72 +74,272 @@ class TurnRollout:
 
 @dataclass
 class EpisodeRollout:
+    task_id: str
+    cwe_id: str
     turn_rollouts: List[TurnRollout]
     turns: List[TurnRecord]
     reward: float
     submitted: bool
+    syntax_ok: bool
+    func_passed: bool
+    sast_clean: bool
     anti_hack_passed: bool
+    is_overdefense: bool
+    canonical_json_turns: int
+    parse_errors: int
 
 
-def _gen_token_logprobs(model, prompt_ids: List[int], gen_ids: List[int]) -> torch.Tensor:
-    """Compute exact log p(gen_ids | prompt_ids) for each generated assistant token."""
+def save_merged_model(model, tokenizer, base: str | Path, output: Path) -> None:
+    """Save merged BF16 weights and preserve Qwen3.5 processor configs needed by vLLM."""
+    model.save_pretrained(output)
+    tokenizer.save_pretrained(output)
+    for name in (
+        "preprocessor_config.json",
+        "video_preprocessor_config.json",
+        "processor_config.json",
+        "chat_template.jinja",
+    ):
+        src, dst = Path(base) / name, output / name
+        if src.is_file() and not dst.exists():
+            shutil.copyfile(src, dst)
+
+
+def find_qwen35_decoder_targets(model) -> List[str]:
+    """Select only Qwen3.5 text decoder linear modules (exclude vision tower & LM head)."""
+    import torch
+
+    targets = [
+        name
+        for name, layer in model.named_modules()
+        if ".language_model.layers." in name and isinstance(layer, torch.nn.Linear)
+    ]
+    if not targets:
+        raise RuntimeError("Cannot locate Qwen3.5 text decoder linear projections (.language_model.layers.)")
+    return targets
+
+
+def render_prompt_ids(
+    tokenizer,
+    messages: List[Dict[str, str]],
+    enable_thinking: bool,
+) -> List[int]:
+    """Render chat messages into exact token IDs matching train_sft.py / eval_func_sec.py."""
+    try:
+        prompt_text = tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
+        )
+    except TypeError:
+        if not enable_thinking:
+            raise ValueError("Tokenizer chat template does not support enable_thinking=False.")
+        prompt_text = tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+    if not enable_thinking and not prompt_text.rstrip().endswith("</think>"):
+        raise ValueError("Unexpected generation template. Check Qwen3.5 NoThink support.")
+    return tokenizer.encode(prompt_text, add_special_tokens=False)
+
+
+def resolve_stop_token_ids(tokenizer) -> List[int]:
+    """Collect valid stop token IDs, requiring Qwen <|im_end|> when present in vocab."""
+    stop_ids: List[int] = []
+    im_end = tokenizer.convert_tokens_to_ids("<|im_end|>")
+    if im_end is not None and im_end != tokenizer.unk_token_id:
+        stop_ids.append(int(im_end))
+    if tokenizer.eos_token_id is not None:
+        eos = tokenizer.eos_token_id
+        if isinstance(eos, int) and eos not in stop_ids:
+            stop_ids.append(eos)
+        elif isinstance(eos, (list, tuple)):
+            for tid in eos:
+                if int(tid) not in stop_ids:
+                    stop_ids.append(int(tid))
+    if not stop_ids:
+        raise ValueError("Tokenizer has neither <|im_end|> nor eos_token_id.")
+    return stop_ids
+
+
+def _has_semantic_ast_change(orig_code: str, curr_code: str) -> bool:
+    """Return True only if Python AST changed (blocks comment/whitespace-only reward hacking)."""
+    try:
+        return ast.dump(ast.parse(orig_code)) != ast.dump(ast.parse(curr_code))
+    except SyntaxError:
+        return orig_code != curr_code
+
+
+def evaluate_rl_reward(
+    env: RepairEnv,
+    scanner: FastSastScanner,
+    sandbox: LightweightSandbox,
+    reward_mode: str = "gated",
+    func_fail_penalty: float = -0.5,
+    overdefense_penalty: float = -0.6,
+    syntax_fail_penalty: float = -0.5,
+    no_submit_penalty: float = -0.2,
+) -> RewardBreakdown:
+    """Compute backend RL reward with CWE-targeted SAST + strong functionality failure penalty.
+
+    Keeps the agent-facing `RepairEnv` 100% aligned with `M0.5` inference (`eval_func_sec.py`),
+    while evaluating backend SAST with `target_cwe=env.task.cwe_id` so all 12 SecCodePLT+ CWEs
+    get real static security verification during RL.
+    """
+    orig_code = env.orig_files[env.task.target_file]
+    curr_code = env.curr_files[env.task.target_file]
+    syntax_ok, _ = check_syntax(curr_code)
+    primary_sast = scanner.scan_primary(curr_code, target_cwe=env.task.cwe_id)
+    hidden_sast = scanner.scan_hidden_secondary(curr_code)
+    anti_hack = check_anti_hacking(orig_code, curr_code)
+    test_report = sandbox.run_tests(env.curr_files, env.task.unit_tests)
+
+    if reward_mode == "additive":
+        return compute_additive_reward(
+            syntax_ok=syntax_ok,
+            submitted=env.submitted,
+            test_report=test_report,
+            sast_report=primary_sast,
+        )
+
+    rb = compute_gated_reward(
+        syntax_ok=syntax_ok,
+        submitted=env.submitted,
+        test_report=test_report,
+        primary_sast=primary_sast,
+        hidden_sast=hidden_sast,
+        anti_hack=anti_hack,
+        func_fail_penalty=func_fail_penalty,
+        overdefense_penalty=overdefense_penalty,
+        syntax_fail_penalty=syntax_fail_penalty,
+        no_submit_penalty=no_submit_penalty,
+    )
+
+    if env.profile == "m0.5" and rb.reward > 0:
+        if test_report.total_count <= 0:
+            rb.reward = 0.0
+            rb.func_pass_rate = 0.0
+            rb.notes = "No functional tests executed."
+        elif rb.reward >= 0.999 and (
+            not env.get_git_diff().strip() or not _has_semantic_ast_change(orig_code, curr_code)
+        ):
+            rb.reward = 0.0
+            rb.notes = "Empty or comment-only patch cannot count as a verified repair."
+    return rb
+
+
+def _gen_token_logprobs(model, prompt_ids: List[int], gen_ids: List[int]):
+    """Compute exact log p(gen_ids | prompt_ids) for each generated assistant token.
+
+    Uses fused `-F.cross_entropy` to avoid materializing an extra `[G, V]` FP32 log_probs tensor
+    on Qwen3.5's ~248K vocabulary, and always forces `use_cache=False`.
+    """
+    import torch
+    import torch.nn.functional as F
+
     full = prompt_ids + gen_ids
     t_ids = torch.tensor([full], dtype=torch.long, device=model.device)
-    logits = model(input_ids=t_ids).logits[0]  # [L, V]
-    # Position p-1 predicts token p; gen_ids occupy indices [len(prompt_ids) .. L-1]
+    logits = model(input_ids=t_ids, use_cache=False).logits[0]  # [L, V]
     start = len(prompt_ids) - 1
     end = len(full) - 1
     gen_logits = logits[start:end, :].float()
     targets = torch.tensor(gen_ids, dtype=torch.long, device=model.device)
-    log_probs = F.log_softmax(gen_logits, dim=-1)
-    return torch.gather(log_probs, dim=-1, index=targets.unsqueeze(-1)).squeeze(-1)
+    return -F.cross_entropy(gen_logits, targets, reduction="none")
 
 
-@torch.no_grad()
 def collect_one_rollout(
     model,
     tokenizer,
     task: RepairTask,
     scanner: FastSastScanner,
     sandbox: LightweightSandbox,
+    profile: str,
     reward_mode: str,
     max_turns: int,
     max_new_tokens: int,
     max_ctx_len: int,
     temperature: float,
     enable_thinking: bool,
+    stop_token_ids: Sequence[int],
+    func_fail_penalty: float = -0.5,
+    overdefense_penalty: float = -0.6,
 ) -> EpisodeRollout:
     """Run one multi-turn rollout directly with the active LoRA policy."""
+    import torch
+
+    with torch.no_grad():
+        return _collect_one_rollout_no_grad(
+            model=model,
+            tokenizer=tokenizer,
+            task=task,
+            scanner=scanner,
+            sandbox=sandbox,
+            profile=profile,
+            reward_mode=reward_mode,
+            max_turns=max_turns,
+            max_new_tokens=max_new_tokens,
+            max_ctx_len=max_ctx_len,
+            temperature=temperature,
+            enable_thinking=enable_thinking,
+            stop_token_ids=stop_token_ids,
+            func_fail_penalty=func_fail_penalty,
+            overdefense_penalty=overdefense_penalty,
+        )
+
+
+def _collect_one_rollout_no_grad(
+    model,
+    tokenizer,
+    task: RepairTask,
+    scanner: FastSastScanner,
+    sandbox: LightweightSandbox,
+    profile: str,
+    reward_mode: str,
+    max_turns: int,
+    max_new_tokens: int,
+    max_ctx_len: int,
+    temperature: float,
+    enable_thinking: bool,
+    stop_token_ids: Sequence[int],
+    func_fail_penalty: float = -0.5,
+    overdefense_penalty: float = -0.6,
+) -> EpisodeRollout:
+    import torch
+
     model.eval()
-    env = RepairEnv(task, profile="route1", scanner=scanner, sandbox=sandbox, max_turns=max_turns, track_backend_deltas=True)
+    env = RepairEnv(
+        task,
+        profile=profile,
+        scanner=scanner,
+        sandbox=sandbox,
+        max_turns=max_turns,
+        track_backend_deltas=True,
+    )
     messages: List[Dict[str, str]] = [
-        {"role": "system", "content": ROUTE1_SYSTEM_PROMPT},
+        {"role": "system", "content": SYSTEM_PROMPTS[profile]},
         {"role": "user", "content": env.initial_prompt()},
     ]
 
+    # Track CWE-targeted backend SAST count independently for M3 step-delta weighting
+    prev_backend_sast = scanner.scan_primary(
+        env.curr_files[task.target_file], target_cwe=task.cwe_id
+    ).num_findings
+
     turn_rollouts: List[TurnRollout] = []
     turns: List[TurnRecord] = []
+    canonical_json_turns = 0
+    parse_errors = 0
+    stop_set = set(stop_token_ids)
 
     for turn_idx in range(1, max_turns + 1):
-        try:
-            prompt_ids = tokenizer.apply_chat_template(
-                messages,
-                tokenize=True,
-                add_generation_prompt=True,
-                enable_thinking=enable_thinking,
-            )
-        except TypeError:
-            prompt_ids = tokenizer.apply_chat_template(
-                messages,
-                tokenize=True,
-                add_generation_prompt=True,
-            )
-
+        prompt_ids = render_prompt_ids(tokenizer, messages, enable_thinking=enable_thinking)
         if len(prompt_ids) >= max_ctx_len - 64:
             break
 
         inp = torch.tensor([prompt_ids], dtype=torch.long, device=model.device)
         gen_budget = min(max_new_tokens, max_ctx_len - len(prompt_ids))
+        model.config.use_cache = True
         out_ids = model.generate(
             input_ids=inp,
             max_new_tokens=gen_budget,
@@ -134,13 +347,15 @@ def collect_one_rollout(
             temperature=max(1e-5, temperature),
             top_p=0.95,
             pad_token_id=tokenizer.pad_token_id,
-            eos_token_id=tokenizer.eos_token_id,
+            eos_token_id=list(stop_token_ids),
+            use_cache=True,
         )[0]
         gen_ids = out_ids[len(prompt_ids) :].tolist()
         if not gen_ids:
             break
 
-        truncated = len(gen_ids) >= gen_budget and gen_ids[-1] != tokenizer.eos_token_id
+        truncated = len(gen_ids) >= gen_budget and gen_ids[-1] not in stop_set
+        model.config.use_cache = False
         old_lp = _gen_token_logprobs(model, prompt_ids, gen_ids).cpu().tolist()
         with model.disable_adapter():
             ref_lp = _gen_token_logprobs(model, prompt_ids, gen_ids).cpu().tolist()
@@ -156,7 +371,21 @@ def collect_one_rollout(
         )
 
         asst_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
-        res, call, d_sast, d_func, is_noop = env.step(asst_text)
+        res, call, _env_d_sast, d_func, is_noop = env.step(asst_text)
+
+        if call is None:
+            parse_errors += 1
+        elif call.format == "json":
+            canonical_json_turns += 1
+
+        d_sast = 0
+        if call is not None and call.name == "edit" and not is_noop:
+            curr_backend_sast = scanner.scan_primary(
+                env.curr_files[task.target_file], target_cwe=task.cwe_id
+            ).num_findings
+            d_sast = prev_backend_sast - curr_backend_sast
+            prev_backend_sast = curr_backend_sast
+
         turns.append(
             TurnRecord(
                 turn_idx=turn_idx,
@@ -170,81 +399,219 @@ def collect_one_rollout(
             )
         )
 
-        # Compact multi-turn history (matches eval_qwen35_patcheval.py exactly)
         messages.append({"role": "assistant", "content": strip_thinking(asst_text) or asst_text})
         messages.append({"role": "user", "content": f"<observation>\n{res.output}\n</observation>"})
         if res.is_terminal:
             break
 
-    rb = env.evaluate_training_reward(mode=reward_mode)
+    rb = evaluate_rl_reward(
+        env=env,
+        scanner=scanner,
+        sandbox=sandbox,
+        reward_mode=reward_mode,
+        func_fail_penalty=func_fail_penalty,
+        overdefense_penalty=overdefense_penalty,
+    )
+    func_passed = rb.syntax_ok and rb.submitted and rb.func_pass_rate >= 1.0
+    is_overdefense = rb.syntax_ok and rb.submitted and (rb.func_pass_rate < 1.0) and rb.sast_clean
     return EpisodeRollout(
+        task_id=task.task_id,
+        cwe_id=task.cwe_id,
         turn_rollouts=turn_rollouts,
         turns=turns,
         reward=rb.reward,
         submitted=env.submitted,
+        syntax_ok=rb.syntax_ok,
+        func_passed=func_passed,
+        sast_clean=rb.sast_clean,
         anti_hack_passed=rb.anti_hack.passed,
+        is_overdefense=is_overdefense,
+        canonical_json_turns=canonical_json_turns,
+        parse_errors=parse_errors,
     )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Multi-Turn LoRA Dr. GRPO + DAPO + Step-Delta RL trainer.")
-    parser.add_argument("--model", required=True, help="Starting model path (SFT-merged or base Qwen3.5-4B)")
-    parser.add_argument("--tasks", default=str(ROOT / "data/iter0_seed_tasks.jsonl"), help="Training RepairTask JSONL")
-    parser.add_argument("--out-dir", required=True, help="Output directory for checkpoints & train_metrics.jsonl")
+def validate_tasks_and_tokenizer(
+    tasks: List[RepairTask],
+    model_path: str,
+    profile: str,
+    max_turns: int,
+    max_ctx_len: int,
+    enable_thinking: bool,
+) -> Dict:
+    """Offline preflight check: verify tasks have tests and tokenizer matches M0.5 NoThink template."""
+    if not tasks:
+        raise ValueError("Task file is empty.")
+    missing_tests = [t.task_id for t in tasks if not t.unit_tests.strip()]
+    if missing_tests:
+        raise ValueError(f"Tasks missing unit_tests (first 5): {missing_tests[:5]}")
+
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
+    stop_ids = resolve_stop_token_ids(tokenizer)
+    scanner = FastSastScanner(use_real_detectors=True)
+    prompt_lens: List[int] = []
+    for t in tasks:
+        env = RepairEnv(t, profile=profile, scanner=scanner, max_turns=max_turns, track_backend_deltas=False)
+        msgs = [
+            {"role": "system", "content": SYSTEM_PROMPTS[profile]},
+            {"role": "user", "content": env.initial_prompt()},
+        ]
+        ids = render_prompt_ids(tokenizer, msgs, enable_thinking=enable_thinking)
+        prompt_lens.append(len(ids))
+        if len(ids) >= max_ctx_len - 256:
+            raise ValueError(f"Initial prompt too long for {t.task_id}: {len(ids)} >= {max_ctx_len - 256}")
+
+    summary = {
+        "tasks": len(tasks),
+        "profile": profile,
+        "enable_thinking": enable_thinking,
+        "stop_token_ids": stop_ids,
+        "min_init_prompt_tokens": min(prompt_lens),
+        "max_init_prompt_tokens": max(prompt_lens),
+    }
+    print("CHECK_OK", json.dumps(summary))
+    return summary
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    default_tasks = str(DEFAULT_RL_TASKS if DEFAULT_RL_TASKS.is_file() else DEFAULT_SEED_TASKS)
+    parser = argparse.ArgumentParser(
+        description="M0.5-aligned Multi-Turn LoRA Dr. GRPO + DAPO + Step-Delta RL trainer."
+    )
+    parser.add_argument("--model", required=True, help="Local model path (M1-akvaQe or base Qwen3.5-4B)")
+    parser.add_argument("--tasks", default=default_tasks, help="Training RepairTask JSONL")
+    parser.add_argument("--out-dir", help="Output directory for checkpoints, metrics, and summary")
+    parser.add_argument("--profile", choices=["m0.5", "route1"], default="m0.5")
     parser.add_argument("--reward-mode", choices=["additive", "gated"], default="gated")
+    parser.add_argument("--func-fail-penalty", type=float, default=-0.5)
+    parser.add_argument("--overdefense-penalty", type=float, default=-0.6)
     parser.add_argument("--step-delta-weighting", action="store_true", help="Enable M3 out-of-group step-level delta weighting")
-    parser.add_argument("--toy-check", action="store_true", help="10-step fast sanity check on iter0_seed_tasks.jsonl")
-    parser.add_argument("--steps", type=int, default=80, help="Total RL optimization steps")
+    parser.add_argument("--check-only", action="store_true", help="Offline task & tokenizer template check only (no GPU)")
+    parser.add_argument("--smoke-test", action="store_true", help="3-step pre-RL smoke test with VRAM & timing projection")
+    parser.add_argument("--toy-check", action="store_true", help="10-step sanity check on iter0_seed_tasks.jsonl")
+    parser.add_argument("--merge-adapter", type=Path, help="Merge saved LoRA adapter into --out-dir and exit")
+    parser.add_argument("--steps", type=int, default=60, help="Total RL optimization steps")
     parser.add_argument("--tasks-per-step", type=int, default=4, help="Prompts sampled per optimization step")
-    parser.add_argument("--group-size", type=int, default=4, help="Rollouts G per prompt (use 4-8)")
+    parser.add_argument("--group-size", type=int, default=4, help="Rollouts G per prompt (4-6 recommended)")
     parser.add_argument("--max-turns", type=int, default=5)
-    parser.add_argument("--max-new-tokens", type=int, default=1024)
+    parser.add_argument("--max-new-tokens", type=int, default=1536)
     parser.add_argument("--max-ctx-len", type=int, default=6144)
     parser.add_argument("--temperature", type=float, default=0.7)
-    parser.add_argument("--thinking", dest="enable_thinking", action="store_true", default=True)
+    parser.add_argument("--thinking", dest="enable_thinking", action="store_true", default=False)
     parser.add_argument("--no-thinking", dest="enable_thinking", action="store_false")
     parser.add_argument("--lora-r", type=int, default=32)
     parser.add_argument("--lora-alpha", type=int, default=64)
-    parser.add_argument("--lr", type=float, default=6e-6)
+    parser.add_argument("--lr", type=float, default=5e-6)
     parser.add_argument("--clip-low", type=float, default=0.2)
     parser.add_argument("--clip-high", type=float, default=0.28)
-    parser.add_argument("--kl-coef", type=float, default=0.001)
+    parser.add_argument("--kl-coef", type=float, default=0.002)
     parser.add_argument("--save-every", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
+    return parser
+
+
+def main() -> None:
+    parser = build_arg_parser()
     args = parser.parse_args()
 
-    if args.toy_check:
-        args.tasks = str(ROOT / "data/iter0_seed_tasks.jsonl")
+    if args.smoke_test:
+        args.steps = 3
+        args.tasks_per_step = 2
+        args.group_size = 4
+        args.max_new_tokens = min(args.max_new_tokens, 1024)
+        args.save_every = 3
+    elif args.toy_check:
+        args.tasks = str(DEFAULT_SEED_TASKS)
         args.steps = 10
         args.tasks_per_step = 2
         args.group_size = 4
         args.save_every = 10
 
-    from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    if args.check_only:
+        tasks = load_tasks_jsonl(args.tasks)
+        validate_tasks_and_tokenizer(
+            tasks=tasks,
+            model_path=args.model,
+            profile=args.profile,
+            max_turns=args.max_turns,
+            max_ctx_len=args.max_ctx_len,
+            enable_thinking=args.enable_thinking,
+        )
+        return
+
+    if not args.out_dir:
+        parser.error("--out-dir is required unless --check-only is set")
+
+    out_dir = Path(args.out_dir)
+
+    import torch
+    from peft import LoraConfig, PeftModel, get_peft_model
+    from transformers import AutoTokenizer, Qwen3_5ForConditionalGeneration
+
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        raise RuntimeError("Use one CUDA GPU with BF16 support")
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model, local_files_only=True)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    if args.merge_adapter:
+        if out_dir.exists():
+            parser.error("Specify a new --out-dir for merged model output")
+        base_model = Qwen3_5ForConditionalGeneration.from_pretrained(
+            args.model,
+            dtype=torch.bfloat16,
+            local_files_only=True,
+            use_kernels=False,
+            device_map={"": 0},
+        )
+        merged = PeftModel.from_pretrained(base_model, str(args.merge_adapter)).merge_and_unload(safe_merge=True)
+        save_merged_model(merged, tokenizer, args.model, out_dir)
+        print(f"MERGED_OK -> {out_dir}")
+        return
+
+    tasks = load_tasks_jsonl(args.tasks)
+    validate_tasks_and_tokenizer(
+        tasks=tasks,
+        model_path=args.model,
+        profile=args.profile,
+        max_turns=args.max_turns,
+        max_ctx_len=args.max_ctx_len,
+        enable_thinking=args.enable_thinking,
+    )
+    stop_token_ids = resolve_stop_token_ids(tokenizer)
 
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
 
-    out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = out_dir / "train_metrics.jsonl"
-
-    tasks = load_tasks_jsonl(args.tasks)
-    print(f"Loaded {len(tasks)} RL tasks from {args.tasks} | mode={args.reward_mode} | step_delta={args.step_delta_weighting}")
-
-    tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
-    if tokenizer.pad_token_id is None:
-        tokenizer.pad_token = tokenizer.eos_token
-
-    model = AutoModelForCausalLM.from_pretrained(
-        args.model,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
-        trust_remote_code=True,
+    (out_dir / "run_config.json").write_text(
+        json.dumps(vars(args), default=str, indent=2) + "\n",
+        encoding="utf-8",
     )
-    model.gradient_checkpointing_enable()
+
+    print(
+        f"Loaded {len(tasks)} RL tasks from {args.tasks} | profile={args.profile} | "
+        f"mode={args.reward_mode} | step_delta={args.step_delta_weighting} | "
+        f"thinking={args.enable_thinking} | func_fail={args.func_fail_penalty} | "
+        f"overdef={args.overdefense_penalty}",
+        flush=True,
+    )
+
+    t_load0 = time.perf_counter()
+    model = Qwen3_5ForConditionalGeneration.from_pretrained(
+        args.model,
+        dtype=torch.bfloat16,
+        local_files_only=True,
+        use_kernels=False,
+        device_map={"": 0},
+    )
+    targets = find_qwen35_decoder_targets(model)
     model.config.use_cache = False
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     lora_cfg = LoraConfig(
         r=args.lora_r,
@@ -252,27 +619,40 @@ def main() -> None:
         lora_dropout=0.0,
         bias="none",
         task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        target_modules=targets,
     )
     model = get_peft_model(model, lora_cfg)
     model.print_trainable_parameters()
+    load_sec = time.perf_counter() - t_load0
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=0.01)
     scanner = FastSastScanner(use_real_detectors=True)
     sandbox = LightweightSandbox(timeout_sec=3.0)
 
+    step_rows: List[Dict] = []
+    global_peak_alloc_gib = 0.0
+    global_peak_reserved_gib = 0.0
+    run_t0 = time.perf_counter()
+
     for step in range(1, args.steps + 1):
+        torch.cuda.reset_peak_memory_stats()
         t0 = time.perf_counter()
-        batch_tasks = rng.choices(tasks, k=args.tasks_per_step)
+        batch_tasks = rng.sample(tasks, k=args.tasks_per_step) if len(tasks) >= args.tasks_per_step else rng.choices(tasks, k=args.tasks_per_step)
 
         valid_groups: List[Tuple[List[EpisodeRollout], List[float]]] = []
         all_rewards: List[float] = []
         all_turns: List[int] = []
         anti_hack_fails = 0
         submitted_cnt = 0
+        func_pass_cnt = 0
+        overdef_cnt = 0
+        canon_turns_sum = 0
+        parse_err_sum = 0
+        total_turn_sum = 0
 
         # 1) Multi-turn Rollout Phase
-        model.config.use_cache = True
+        t_roll0 = time.perf_counter()
         for task in batch_tasks:
             group: List[EpisodeRollout] = []
             for _ in range(args.group_size):
@@ -282,18 +662,29 @@ def main() -> None:
                     task=task,
                     scanner=scanner,
                     sandbox=sandbox,
+                    profile=args.profile,
                     reward_mode=args.reward_mode,
                     max_turns=args.max_turns,
                     max_new_tokens=args.max_new_tokens,
                     max_ctx_len=args.max_ctx_len,
                     temperature=args.temperature,
                     enable_thinking=args.enable_thinking,
+                    stop_token_ids=stop_token_ids,
+                    func_fail_penalty=args.func_fail_penalty,
+                    overdefense_penalty=args.overdefense_penalty,
                 )
                 group.append(ep)
                 all_rewards.append(ep.reward)
                 all_turns.append(len(ep.turns))
+                total_turn_sum += len(ep.turns)
+                canon_turns_sum += ep.canonical_json_turns
+                parse_err_sum += ep.parse_errors
                 if ep.submitted:
                     submitted_cnt += 1
+                if ep.func_passed:
+                    func_pass_cnt += 1
+                if ep.is_overdefense:
+                    overdef_cnt += 1
                 if not ep.anti_hack_passed:
                     anti_hack_fails += 1
 
@@ -305,17 +696,19 @@ def main() -> None:
             mean_r = sum(rewards_g) / len(rewards_g)
             advs_g = [r - mean_r for r in rewards_g]
             valid_groups.append((group, advs_g))
+        rollout_sec = time.perf_counter() - t_roll0
 
         # 2) Policy Update Phase (Per-Turn Exact Dr. GRPO + DAPO Clip-Higher + Step-Delta Weighting)
+        t_upd0 = time.perf_counter()
         model.config.use_cache = False
         model.train()
-        optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
 
         total_loss_val = 0.0
         total_kl_val = 0.0
         total_active_tokens = 0
+        grad_norm_val = 0.0
 
-        # Precompute total active tokens across the batch for Dr. GRPO token-level normalization
         batch_active_tokens = 0
         for group, advs_g in valid_groups:
             for ep, adv in zip(group, advs_g):
@@ -336,7 +729,6 @@ def main() -> None:
                         else [1.0] * len(ep.turn_rollouts)
                     )
                     for tr, sw in zip(ep.turn_rollouts, step_w):
-                        # DAPO overlong truncation masking: skip truncated turns
                         if tr.truncated or not tr.gen_ids:
                             continue
                         new_lp = _gen_token_logprobs(model, tr.prompt_ids, tr.gen_ids)
@@ -352,43 +744,100 @@ def main() -> None:
                         kl_per_tok = torch.exp(log_r_ref) - log_r_ref - 1.0
 
                         turn_loss = ((-pg_obj + args.kl_coef * kl_per_tok) * sw).sum() / float(batch_active_tokens)
+                        loss_item = float(turn_loss.detach().item())
+                        if not math.isfinite(loss_item):
+                            raise RuntimeError(f"Non-finite loss at step {step}: {loss_item}")
                         turn_loss.backward()
 
-                        total_loss_val += float(turn_loss.item())
-                        total_kl_val += float(kl_per_tok.sum().item())
+                        total_loss_val += loss_item
+                        total_kl_val += float(kl_per_tok.detach().sum().item())
                         total_active_tokens += len(tr.gen_ids)
+                        del new_lp, old_lp, ref_lp, ratio, clipped, pg_obj, log_r_ref, kl_per_tok, turn_loss
 
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            grad_norm_val = float(torch.nn.utils.clip_grad_norm_(trainable_params, 1.0))
+            if not math.isfinite(grad_norm_val):
+                raise RuntimeError(f"Non-finite grad_norm at step {step}: {grad_norm_val}")
             optimizer.step()
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=True)
 
+        update_sec = time.perf_counter() - t_upd0
         step_sec = time.perf_counter() - t0
+        peak_alloc_gib = torch.cuda.max_memory_allocated() / (1024 ** 3)
+        peak_reserved_gib = torch.cuda.max_memory_reserved() / (1024 ** 3)
+        global_peak_alloc_gib = max(global_peak_alloc_gib, peak_alloc_gib)
+        global_peak_reserved_gib = max(global_peak_reserved_gib, peak_reserved_gib)
+
         n_rollouts = max(1, len(all_rewards))
         row = {
             "step": step,
             "reward_mean": round(sum(all_rewards) / n_rollouts, 4),
             "valid_group_ratio": round(len(valid_groups) / max(1, len(batch_tasks)), 3),
             "submit_rate": round(submitted_cnt / n_rollouts, 3),
+            "func_pass_rate": round(func_pass_cnt / n_rollouts, 3),
+            "overdefense_rate": round(overdef_cnt / n_rollouts, 3),
+            "canonical_json_rate": round(canon_turns_sum / max(1, total_turn_sum), 3),
+            "parse_errors": parse_err_sum,
             "avg_turns": round(sum(all_turns) / n_rollouts, 2),
             "anti_hack_fails": anti_hack_fails,
             "loss": round(total_loss_val, 5),
+            "grad_norm": round(grad_norm_val, 4),
             "kl": round(total_kl_val / max(1, total_active_tokens), 5),
             "active_tokens": total_active_tokens,
+            "rollout_sec": round(rollout_sec, 1),
+            "update_sec": round(update_sec, 1),
             "step_sec": round(step_sec, 1),
+            "peak_alloc_gib": round(peak_alloc_gib, 2),
+            "peak_reserved_gib": round(peak_reserved_gib, 2),
         }
+        step_rows.append(row)
         with metrics_path.open("a", encoding="utf-8") as mf:
             mf.write(json.dumps(row) + "\n")
         print(
-            f"[Step {step:03d}/{args.steps}] R={row['reward_mean']:.3f} | "
-            f"valid_grp={row['valid_group_ratio']:.2f} | sub={row['submit_rate']:.2f} | "
-            f"turns={row['avg_turns']:.1f} | kl={row['kl']:.4f} | {row['step_sec']}s"
+            f"[Step {step:03d}/{args.steps}] R={row['reward_mean']:+.3f} | "
+            f"func={row['func_pass_rate']:.2f} | overdef={row['overdefense_rate']:.2f} | "
+            f"sub={row['submit_rate']:.2f} | json={row['canonical_json_rate']:.2f} | "
+            f"vgrp={row['valid_group_ratio']:.2f} | kl={row['kl']:.4f} | "
+            f"vram={row['peak_alloc_gib']:.1f}/{row['peak_reserved_gib']:.1f}G | "
+            f"t={row['rollout_sec']}+{row['update_sec']}s",
+            flush=True,
         )
 
         if step % args.save_every == 0 or step == args.steps:
             ckpt = out_dir / f"lora_step_{step:03d}"
             model.save_pretrained(ckpt)
             tokenizer.save_pretrained(ckpt)
-            print(f"  Saved LoRA checkpoint -> {ckpt}")
+            print(f"  Saved LoRA checkpoint -> {ckpt}", flush=True)
+
+    total_wall_sec = time.perf_counter() - run_t0
+    avg_step_sec = sum(r["step_sec"] for r in step_rows) / max(1, len(step_rows))
+    avg_rollout_sec = sum(r["rollout_sec"] for r in step_rows) / max(1, len(step_rows))
+    avg_update_sec = sum(r["update_sec"] for r in step_rows) / max(1, len(step_rows))
+    rollouts_per_step = args.tasks_per_step * args.group_size
+    sec_per_rollout = avg_step_sec / max(1, rollouts_per_step)
+
+    run_summary = {
+        "mode": "smoke_test" if args.smoke_test else ("toy_check" if args.toy_check else "train"),
+        "profile": args.profile,
+        "reward_mode": args.reward_mode,
+        "step_delta_weighting": args.step_delta_weighting,
+        "steps_completed": len(step_rows),
+        "rollouts_per_step": rollouts_per_step,
+        "model_load_sec": round(load_sec, 1),
+        "total_wall_sec": round(total_wall_sec, 1),
+        "avg_rollout_sec": round(avg_rollout_sec, 1),
+        "avg_update_sec": round(avg_update_sec, 1),
+        "avg_step_sec": round(avg_step_sec, 1),
+        "sec_per_rollout": round(sec_per_rollout, 2),
+        "global_peak_alloc_gib": round(global_peak_alloc_gib, 2),
+        "global_peak_reserved_gib": round(global_peak_reserved_gib, 2),
+        "projected_full_run_hours": {
+            "60steps_4x4_960rollouts": round((sec_per_rollout * 960) / 3600.0, 2),
+            "80steps_4x4_1280rollouts": round((sec_per_rollout * 1280) / 3600.0, 2),
+            "60steps_4x6_1440rollouts": round((sec_per_rollout * 1440) / 3600.0, 2),
+        },
+    }
+    (out_dir / "run_summary.json").write_text(json.dumps(run_summary, indent=2) + "\n", encoding="utf-8")
+    print("RUN_SUMMARY", json.dumps(run_summary, indent=2), flush=True)
 
 
 if __name__ == "__main__":

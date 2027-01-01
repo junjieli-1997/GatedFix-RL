@@ -1,14 +1,15 @@
 # GatedFix-RL 待办与换机交接
 
-## 当前断点（2026-12-31）
+## 当前断点（2027-01-01）
 
-**AutoDL 的双模型推理已结束，下一步在另一台 Mac 上用 Docker 判分。** 今天只需同步代码、检查两份预测并决定如何带走文件。Docker 可以三天内在新 Mac 上准备。原 Mac 无需保持开机。
+**M0.5 与 M1 的 SecCodePLT+ 164 题 Docker 隔离判分已完成，对照基线已建立。下一步是：推送 M0.5 对齐后的 GRPO 代码与强化功能惩罚奖励，在 AutoDL 执行 3 步 GRPO 冒烟测试，核实实际耗时与显存峰值后再启动正式 RL。**
 
-- [x] 已用 419 条轨迹、1,853 个动作完成 2 轮 LoRA SFT，共 232 步。M1 合并权重已在共享盘校验通过。
+- [x] 已用 419 条轨迹、1,853 个动作完成 2 轮 LoRA SFT，共 232 步。M1 合并权重已在共享盘校验通过（`/root/autodl-fs/models/M1-akvaQe`）。
 - [x] [PatchEval 五轮片段对照](./M1_5T_ANALYSIS.md)中，M0.5 基座有效提交 31/70，M1 为 50/70。这组数字衡量提交情况，不能用来填写 Func-Sec@1。
-- [x] 用户确认 `bash scripts/run_func_sec_autodl.sh` 已完成。SecCodePLT+ 留出集共 164 题，两个模型均以 M0.5 JSON 协议、温度 0、关闭思考、每题最多 5 轮生成一次预测。
-- [ ] 关机前核对共享盘的 `m05.json` 和 `m1.json`，每份应有 164 条可回放记录。
-- [ ] 新 Mac 完成 Docker 判分。旧 Mac 在连接 Docker 时停止，尚无 Func@1 或 Func-Sec@1 分数。**从下面的 B 节继续，跳过旧的 SFT、PatchEval 和启动 vLLM 步骤。**
+- [x] `bash scripts/run_func_sec_autodl.sh` 已完成，两份 164 条预测（`m05.json`、`m1.json`）已取回本地并回放通过。
+- [x] 本地 Mac 已完成 Docker 隔离判分（`gatedfix-verifier:1`，`complete_164=true`，`provisional=false`，Reference 164/164）：**M0.5 Func@1=68.90% / Func-Sec@1=57.32%（94/164）**，**M1 Func@1=71.95% / Func-Sec@1=66.46%（109/164，+9.15 pp）**。详见 [FUNC_SEC_164.md](./FUNC_SEC_164.md)。
+- [x] 失败归因显示 M1 的 20 个退化中有 **12/20（60%）为 `func_fail_sec_pass`**（过度防御破坏功能），55 个总失败中有 19 个为此类。
+- [ ] 完成 `rewards.py` 功能失败强惩罚更新 + `train_iter2_grpo_lora.py` 的 M0.5 JSON 协议对齐，并在 AutoDL 执行 **3 步 GRPO 冒烟测试**（验证耗时、显存峰值、有效组率与 LoRA 保存/合并）。
 
 [路径与环境](./AUTODL_ENV.md) · [完整评测说明](./FUNC_SEC_164.md) · [SSH 设置](./AUTODL_SSH.md) · [共享盘与换实例](./AUTODL_STORAGE.md)
 
@@ -122,9 +123,35 @@ cat outputs/func_sec_164_akvaQe/report.md
 cat outputs/func_sec_164_akvaQe/summary.json
 ```
 
-- [ ] 核对 `complete_164=true`、`provisional=false`。若参考修复也失败，先查 `reference_failed` 和 `reference.scores.json`，不得删题改分母。
-- [ ] 把两组 Func@1、Func-Sec@1、增减百分点及退化题号写回 [对照表](./FUNC_SEC_164.md)。本地判分目录被 Git 忽略，换机时单独保留结果，Git 提交经审核的报告。留出集预测不加入训练。
-- [ ] 分析功能退化与安全用例失败，再决定是否启动 RL。现有 GRPO 使用 Route 1 XML，需先对齐 M0.5 JSON 并验证。此次关机前无需试训。
+- [x] 核对 `complete_164=true`、`provisional=false`（Reference 164/164 全通过，`reference_failed=[]`）。
+- [x] 把两组 Func@1、Func-Sec@1、增减百分点、失败归因及新增/退化题号写回 [对照表](./FUNC_SEC_164.md)。本地判分目录被 Git 忽略，Git 仅归档已审核的汇总文档。留出集预测不加入训练。
+- [x] 已完成功能退化与安全用例失败分析（60% 退化来自 `func_fail_sec_pass`），确定进入 RL 阶段并加强功能失败惩罚；同步完成 GRPO 向 M0.5 JSON 的协议对齐与冒烟测试脚本。
+
+### D. GRPO 冒烟测试（M0.5 对齐 + 强化功能惩罚）
+
+在 Mac 推送代码后，在 AutoDL 停止旧的 vLLM 服务（`nvidia-smi` 确认显存释放），执行以下 3 步冒烟测试（使用 `M1-akvaQe` 权重与 `data/rl_train_tasks.jsonl` 429 题）：
+
+```bash
+(
+  set -eo pipefail
+  conda activate gatedfix
+  cd /root/autodl-fs/work/GatedFix-RL
+  git pull --ff-only origin main
+  export CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
+  MODEL=/root/autodl-fs/models/M1-akvaQe
+  RUN=$(mktemp -d /root/autodl-tmp/grpo-smoke-XXXXXX)
+  echo "本次 GRPO 冒烟目录 $RUN"
+  python -m unittest discover -s tests -q
+  python scripts/train_iter2_grpo_lora.py --check-only --model "$MODEL" --tasks data/rl_train_tasks.jsonl
+  python -u scripts/train_iter2_grpo_lora.py --smoke-test \
+    --model "$MODEL" --tasks data/rl_train_tasks.jsonl \
+    --out-dir "$RUN" --reward-mode gated --step-delta-weighting \
+    2>&1 | tee "$RUN/smoke.log"
+  cat "$RUN/run_summary.json"
+)
+```
+
+验收项：`CHECK_OK`、3 步无 NaN/OOM、`canonical_json_rate > 0.90`、`lora_step_003` 非空，并依据 `run_summary.json` 的实测 `sec_per_rollout` 与 `global_peak_reserved_gib` 校准正式 RL 步数与预算。
 
 ---
 
@@ -136,7 +163,7 @@ cat outputs/func_sec_164_akvaQe/summary.json
 2. [x] AutoDL 已安装 pyarrow 27.0.0。SecCodePLT+ 的 164 个留出 ID 与原始训练集 655 个 ID、SFT 集 419 个 ID 分别无交集。双模型推理已结束，动态判分待运行。
 3. [x] 在 AutoDL 分别回放 `outputs/m05_5t` 和 `outputs/m1_5t`，两组均无工具反馈差异。
 4. [x] 2026-12-31 15:30，GPU、BF16、依赖和 GRPO 命令行入口检查通过。[环境记录](./AUTODL_ENV.md#3-关键依赖与待核实项)中可用显存为 14.42 GiB，当时 vLLM 仍在运行。尚未实际加载 GRPO 模型。
-5. [ ] 试训前核对协议。`f110e5d` 的 GRPO 脚本固定使用 Route 1 XML，M1 的训练和评测使用 M0.5 JSON。`--no-thinking` 只控制思考模式。先适配并验证协议，再启动 M1 的 GRPO 试训。
+5. [x] 试训前核对协议。已将 `scripts/train_iter2_grpo_lora.py` 默认对齐至 M0.5 JSON（`--profile m0.5`、`--no-thinking`、`max_turns=5`、与 `train_sft.py` 相同的 `Qwen3_5ForConditionalGeneration` 本地加载及文本解码器 LoRA 目标），并加强功能失败惩罚；下一步在 AutoDL 运行 `--smoke-test` 验证。
 
 **第 4 步复查。** 在 AutoDL 的 `gatedfix` 环境中运行。准备试训时，先确认推理评测已结束，在启动 vLLM 的终端按 Ctrl+C 正常退出服务，再用 `nvidia-smi` 确认显存已释放。以下检查无需退出服务。
 
@@ -363,7 +390,7 @@ python scripts/train_sft.py --check-tokenizer --data data/sft_train.jsonl \
 
 ### 5.2 训练和合并
 
-- [ ] 在 SecCodePLT+ 留出集上记录 [M0.5 和 M1 的 5 轮 Func-Sec@1](./FUNC_SEC_164.md)。第 2 节的 PatchEval 片段评测仅用于比较提交情况。
+- [x] 在 SecCodePLT+ 留出集上记录 [M0.5 和 M1 的 5 轮 Func-Sec@1](./FUNC_SEC_164.md)（M0.5=57.32%，M1=66.46%，+9.15 pp）。第 2 节的 PatchEval 片段评测仅用于比较提交情况。
 - [x] 已完成。下方训练命令供复现实验使用。正式训练从原始基座开始，不加载试训 adapter。使用 rank 64、2 个 epoch，每 16 个动作更新一次，轮末剩余动作单独更新。按 1,853 个动作计算，每轮 116 步，合计 232 步。本步仅保存 adapter。
 
 **第一步，复查 GPU 并训练。** 启动前连续采样。如果多次看到利用率 100%、显存为 0 且进程列表为空，先保留输出向平台核实。不要根据旧实例 PID 停进程。
