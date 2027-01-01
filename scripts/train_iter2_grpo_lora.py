@@ -264,6 +264,7 @@ def collect_one_rollout(
     stop_token_ids: Sequence[int],
     func_fail_penalty: float = -0.5,
     overdefense_penalty: float = -0.6,
+    no_submit_penalty: float = -0.2,
 ) -> EpisodeRollout:
     """Run one multi-turn rollout directly with the active LoRA policy."""
     import torch
@@ -285,6 +286,7 @@ def collect_one_rollout(
             stop_token_ids=stop_token_ids,
             func_fail_penalty=func_fail_penalty,
             overdefense_penalty=overdefense_penalty,
+            no_submit_penalty=no_submit_penalty,
         )
 
 
@@ -304,6 +306,7 @@ def _collect_one_rollout_no_grad(
     stop_token_ids: Sequence[int],
     func_fail_penalty: float = -0.5,
     overdefense_penalty: float = -0.6,
+    no_submit_penalty: float = -0.2,
 ) -> EpisodeRollout:
     import torch
 
@@ -411,6 +414,7 @@ def _collect_one_rollout_no_grad(
         reward_mode=reward_mode,
         func_fail_penalty=func_fail_penalty,
         overdefense_penalty=overdefense_penalty,
+        no_submit_penalty=no_submit_penalty,
     )
     func_passed = rb.syntax_ok and rb.submitted and rb.func_pass_rate >= 1.0
     is_overdefense = rb.syntax_ok and rb.submitted and (rb.func_pass_rate < 1.0) and rb.sast_clean
@@ -487,6 +491,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--reward-mode", choices=["additive", "gated"], default="gated")
     parser.add_argument("--func-fail-penalty", type=float, default=-0.5)
     parser.add_argument("--overdefense-penalty", type=float, default=-0.6)
+    parser.add_argument("--no-submit-penalty", type=float, default=-0.2)
     parser.add_argument("--step-delta-weighting", action="store_true", help="Enable M3 out-of-group step-level delta weighting")
     parser.add_argument("--check-only", action="store_true", help="Offline task & tokenizer template check only (no GPU)")
     parser.add_argument("--smoke-test", action="store_true", help="3-step pre-RL smoke test with VRAM & timing projection")
@@ -672,6 +677,7 @@ def main() -> None:
                     stop_token_ids=stop_token_ids,
                     func_fail_penalty=args.func_fail_penalty,
                     overdefense_penalty=args.overdefense_penalty,
+                    no_submit_penalty=args.no_submit_penalty,
                 )
                 group.append(ep)
                 all_rewards.append(ep.reward)

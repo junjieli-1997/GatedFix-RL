@@ -11,7 +11,7 @@
 - [x] 失败归因显示 M1 的 20 个退化中有 **12/20（60%）为 `func_fail_sec_pass`**（过度防御破坏功能），55 个总失败中有 19 个为此类。
 - [ ] 完成 `rewards.py` 功能失败强惩罚更新 + `train_iter2_grpo_lora.py` 的 M0.5 JSON 协议对齐，并在 AutoDL 执行 **3 步 GRPO 冒烟测试**（验证耗时、显存峰值、有效组率与 LoRA 保存/合并）。
 
-[路径与环境](./AUTODL_ENV.md) · [完整评测说明](./FUNC_SEC_164.md) · [SSH 设置](./AUTODL_SSH.md) · [共享盘与换实例](./AUTODL_STORAGE.md)
+[路径与环境](./AUTODL_ENV.md) · [完整评测说明](./FUNC_SEC_164.md) · [RL 奖励验证指南](./RL_REWARD_VALIDATION.md) · [SSH 设置](./AUTODL_SSH.md) · [共享盘与换实例](./AUTODL_STORAGE.md)
 
 ### A. 今天关机前
 
@@ -151,7 +151,7 @@ cat outputs/func_sec_164_akvaQe/summary.json
 )
 ```
 
-验收项：`CHECK_OK`、3 步无 NaN/OOM、`canonical_json_rate > 0.90`、`lora_step_003` 非空，并依据 `run_summary.json` 的实测 `sec_per_rollout` 与 `global_peak_reserved_gib` 校准正式 RL 步数与预算。
+验收项：`CHECK_OK`、3 步无 NaN/OOM、`canonical_json_rate > 0.90`、`lora_step_003` 非空，并依据 `run_summary.json` 的实测 `sec_per_rollout` 与 `global_peak_reserved_gib` 校准正式 RL 步数与预算。详细的奖励体检指标与调参速查见 [RL 奖励验证指南](./RL_REWARD_VALIDATION.md)。
 
 ---
 
