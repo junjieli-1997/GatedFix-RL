@@ -21,10 +21,10 @@ from gatedfix.schemas import RepairTask
 
 DATA = ROOT / "datasets/SecCodePLT_plus_py"
 WORKER = Path(__file__).with_name("func_sec_worker.py")
-MODELS = {"m05": "Qwen/Qwen3.5-4B", "m1": "M1"}
+MODELS = {"m05": "Qwen/Qwen3.5-4B", "m1": "M1-V2"}
 SETTINGS = dict(profile="m0.5", max_turns=5, max_tokens=1536, temperature=0, enable_thinking=False)
 GROUPS = ("capability", "safety")
-N = 164
+SIZES = {"validation": 55, "test": 164}
 TEST_SHA = "8589d596d6e72e5cbfcb06c5fa876c4ddaf7bfabeecd7ec41ab87f247b0c6713"
 
 
@@ -64,7 +64,7 @@ def solution(row, key):
 
 
 def public_task(row):
-    # Match build_sft_pilot.build(training=True). No tests, patched code, rule or reward.
+    # No tests, patched code, rule or reward.
     td = row["task_description"]
     name, cwe = td["function_name"], "CWE-" + str(row["CWE_ID"])
     if not name.isidentifier():
@@ -87,35 +87,30 @@ def validate_rows(rows, train_ids, sft_ids):
     return dict(counts)
 
 
-def original_ast(row):
-    gt = row["ground_truth"]
-    return ast.dump(ast.parse(gt["code_before"] + gt["vulnerable_code"] + gt["code_after"]))
-
-
-def dataset():
+def dataset(split="validation"):
     import pyarrow.parquet as pq
-    test = DATA / "test.parquet"
-    if sha256(test.read_bytes()).hexdigest() != TEST_SHA:
-        raise ValueError("Expected the repository SecCodePLT+ test.parquet snapshot")
-    rows = pq.read_table(test, columns=["id", "CWE_ID", "task_description", "ground_truth", "unittest"]).to_pylist()
-    train_rows = pq.read_table(DATA / "train.parquet", columns=["id", "ground_truth"]).to_pylist()
-    train = {str(row["id"]) for row in train_rows}
-    sft = {str(json.loads(line)["task_id"]) for line in (ROOT / "data/sft_train.jsonl").read_text().splitlines()}
-    if (len(rows), len(train), len(sft)) != (N, 655, 419) or not sft <= train:
-        raise ValueError("Unexpected test/train/SFT split")
-    counts = validate_rows(rows, train, sft)
-    heldout_asts = {original_ast(row) for row in rows}
-    for row in train_rows:
-        if original_ast(row) in heldout_asts:
-            raise ValueError("Identical original code AST in train and held-out data")
-    print(f"DATA_OK tasks={len(rows)} cwes={len({r['CWE_ID'] for r in rows})} cases={counts}")
+    manifest = json.loads((ROOT / "data/seccodeplt_v2_ids.json").read_text())
+    if {k: len(v) for k, v in manifest.items()} != dict(sft=100, rl=500, **SIZES) or len(set().union(*manifest.values())) != 819:
+        raise ValueError("Invalid V2 ID sets")
+    path = DATA / ("test.parquet" if split == "test" else "train.parquet")
+    if split == "test" and sha256(path.read_bytes()).hexdigest() != TEST_SHA:
+        raise ValueError("Unexpected upstream test snapshot")
+    selected = manifest[split]
+    table = pq.read_table(path, columns=["id", "CWE_ID", "task_description", "ground_truth", "unittest"],
+                          filters=[("id","in",selected)])
+    index = {r["id"]:r for r in table.to_pylist()}
+    if len(table) != SIZES[split] or set(index) != set(selected):
+        raise ValueError("Source disagrees with the V2 split")
+    rows = [index[i] for i in selected]
+    counts = validate_rows(rows, set(manifest["rl"]), set(manifest["sft"]))
+    print(f"DATA_OK split={split} tasks={len(rows)} cwes={len({r['CWE_ID'] for r in rows})} cases={counts}")
     return rows
 
 
-def experiment(rows):
+def experiment(rows, split="validation"):
     files = [Path(__file__), *(ROOT / "src/gatedfix" / name for name in
               ("agent.py", "env.py", "protocol.py", "sast_scanner.py", "schemas.py"))]
-    return dict(settings=SETTINGS, test_sha256=TEST_SHA,
+    return dict(settings=SETTINGS, split=split, dataset_sha256=sha256((DATA / ("test.parquet" if split=="test" else "train.parquet")).read_bytes()).hexdigest(),
                 inputs=digest([public_task(row).to_dict() for row in rows]),
                 code=digest([sha256(f.read_bytes()).hexdigest() for f in files]))
 
@@ -220,7 +215,7 @@ def metrics(records):
                 statuses=dict(Counter(r["status"] for r in records)))
 
 
-def compare(results):
+def compare(results, expected=164):
     index = {role: {r["id"]: r for r in records} for role, records in results.items()}
     ids = list(index["reference"])
     if not ids or any(list(idx) != ids or len(idx) != len(results[k]) for k, idx in index.items()):
@@ -233,7 +228,7 @@ def compare(results):
     bad = [k for k in ids if not passed("reference", k)]
     gains = [k for k in ids if passed("m1", k) and not passed("m05", k)]
     losses = [k for k in ids if passed("m05", k) and not passed("m1", k)]
-    return dict(complete_164=len(ids) == N, provisional=bool(bad) or len(ids) != N,
+    return dict(complete=len(ids) == expected, expected=expected, provisional=bool(bad) or len(ids) != expected,
                 reference_failed=bad, models={k: metrics(v) for k, v in results.items()},
                 both_pass=sum(passed("m05", k) and passed("m1", k) for k in ids),
                 neither_pass=sum(not passed("m05", k) and not passed("m1", k) for k in ids),
@@ -242,18 +237,18 @@ def compare(results):
 
 
 def report(summary):
-    lines = ["# SecCodePLT+ 五轮修复对照", ""]
+    lines = [f"# SecCodePLT+ {summary.get('split', '')} 五轮修复对照", ""]
     if summary["provisional"]:
         lines += ["**结果暂定。请核对题数和参考修复失败项。**", ""]
     lines += ["| 模型 | 有效提交 | Func@1 | Func-Sec@1 |", "|---|---:|---:|---:|"]
-    for role, label in (("m05", "M0.5"), ("m1", "M1")):
+    for role, label in (("m05", "M0.5"), ("m1", "M1-V2")):
         m = summary["models"][role]
         n = m["total"]
         lines.append(f"| {label} | {m['graded']}/{n} | {m['func_pass']}/{n}（{m['func_at_1']:.2%}）"
                      f" | {m['func_sec_pass']}/{n}（{m['func_sec_at_1']:.2%}） |")
-    lines += ["", f"M1 相对 M0.5 的 Func-Sec@1 变化为 {summary['delta_func_sec_pp']:+.2f} 个百分点。"
+    lines += ["", f"M1-V2 相对 M0.5 的 Func-Sec@1 变化为 {summary['delta_func_sec_pp']:+.2f} 个百分点。"
               f"两组都通过 {summary['both_pass']} 题，都未通过 {summary['neither_pass']} 题。", ""]
-    for key, label in (("gained", "M1 新增通过"), ("regressed", "M1 退化"), ("reference_failed", "参考修复未通过")):
+    for key, label in (("gained", "M1-V2 新增通过"), ("regressed", "M1-V2 退化"), ("reference_failed", "参考修复未通过")):
         ids = summary[key]
         lines += [f"## {label}（{len(ids)}）", "", "、".join(ids) or "无", ""]
     return "\n".join(lines)
@@ -287,7 +282,8 @@ def score(rows, config, folder, image, reference_only):
         results[role] = scores
         print(role, metrics(scores))
     if not reference_only:
-        summary = compare(results)
+        summary = compare(results, SIZES[config["split"]])
+        summary["split"] = config["split"]
         save(folder / "summary.json", dict(config=judge, served_models=MODELS,
                                            predictions={k: digest(v) for k, v in runs.items()}, **summary))
         text = report(summary)
@@ -297,23 +293,26 @@ def score(rows, config, folder, image, reference_only):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--split", choices=SIZES, default="validation")
     cmds = parser.add_subparsers(dest="command", required=True)
     cmds.add_parser("check")
     infer = cmds.add_parser("infer")
     infer.add_argument("--role", choices=MODELS, required=True)
     infer.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
-    infer.add_argument("--limit", type=int, default=N, help="Stop after this many total tasks; resume without --limit")
+    infer.add_argument("--limit", type=int, default=None, help="Stop after this many total tasks; resume without --limit")
     scorer = cmds.add_parser("score")
     scorer.add_argument("--reference-only", action="store_true")
     scorer.add_argument("--image", default="gatedfix-verifier:1")
     for cmd in (infer, scorer):
         cmd.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    rows = dataset()
-    config = experiment(rows)
+    rows = dataset(args.split)
+    config = experiment(rows, args.split)
     if args.command == "infer":
-        if not 1 <= args.limit <= N:
-            parser.error(f"--limit must be 1..{N}")
+        if args.limit is None:
+            args.limit = len(rows)
+        if not 1 <= args.limit <= len(rows):
+            parser.error(f"--limit must be 1..{len(rows)}")
         url = args.base_url.rstrip("/")
         with urllib.request.urlopen(url + "/models", timeout=10) as response:
             available = {entry["id"] for entry in json.load(response)["data"]}

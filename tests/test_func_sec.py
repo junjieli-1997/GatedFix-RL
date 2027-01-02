@@ -139,6 +139,12 @@ class FuncSecTest(unittest.TestCase):
             self.assertIn("结果暂定", report)
             self.assertIn("1/2（50.00%）", report)
 
+    def test_validation_completion_is_not_test_completion(self):
+        records = [dict(id=str(i), func=True, safety=True, status="tested") for i in range(55)]
+        results = dict(reference=records, m05=records, m1=records)
+        self.assertFalse(ev.compare(results, expected=55)["provisional"])
+        self.assertTrue(ev.compare(results, expected=164)["provisional"])
+
     def test_metric_requires_both_on_same_task(self):
         a = dict(id="a", func=True, safety=False, status="tested")
         b = dict(id="b", func=False, safety=True, status="tested")

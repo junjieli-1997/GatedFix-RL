@@ -1,5 +1,7 @@
 # Python 安全代码与漏洞修复数据集总览
 
+当前仅使用 SecCodePLT+ 训练。其他语料保留为原始资料或独立评测集。[当前划分](../docs/SECCODEPLT_V2.md)与[训练入口](../docs/SFT_V2_100.md)优先。
+
 > 下载与筛选日期：2026-12-14 ｜ 所有子集均已严格过滤为 **Python-only**（不含 C/C++、Go、JavaScript 或 APPS+ 算法题）。
 
 ---
@@ -25,7 +27,7 @@
 - **SQL Injection (`CWE-89`)**：5 例
 - **Information Exposure (`CWE-200`) / Improper Authorization (`CWE-863`)**：各 4 例
 
-> **说明**：`PatchEval_py/` 中存放的是轻量级任务元数据 JSON（含 `cve_id`、`cve_description`、`cwe_info`、`repo`、`vul_func`、`image_url` 等）。其 70 个对应的 Docker 验证镜像（约 150 GB）建议在 **CPU Docker 服务器**上使用 [patcheval_iter0_triage.py](../GatedFix-RL/scripts/patcheval_iter0_triage.py) 生成的脚本按需拉取与抽源码，避免占满本地磁盘。
+> **说明**：`PatchEval_py/` 中存放的是轻量级任务元数据 JSON（含 `cve_id`、`cve_description`、`cwe_info`、`repo`、`vul_func`、`image_url` 等）。其 70 个对应的 Docker 验证镜像（约 150 GB）建议在 **CPU Docker 服务器**上使用 [patcheval_iter0_triage.py](../scripts/patcheval_iter0_triage.py) 生成的脚本按需拉取与抽源码，避免占满本地磁盘。
 
 ---
 

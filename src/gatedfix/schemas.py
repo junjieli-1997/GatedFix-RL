@@ -128,6 +128,7 @@ class RewardBreakdown:
     hidden_sast_clean: bool
     anti_hack: AntiHackReport
     notes: str = ""
+    dynamic_passed: Optional[bool] = None
 
 
 @dataclass

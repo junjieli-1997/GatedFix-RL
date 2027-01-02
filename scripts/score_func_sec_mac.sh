@@ -3,9 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
-OUT=outputs/func_sec_164_akvaQe
+SPLIT=${SPLIT:-validation}
+: "${MODEL_TAG:?Set MODEL_TAG to the merged model directory name}"
+[[ "$MODEL_TAG" =~ ^[A-Za-z0-9_-]+$ && "$SPLIT" =~ ^(validation|test)$ ]] || exit 2
+OUT="outputs/eval-$MODEL_TAG-$SPLIT"
 VENV=.venv/func-sec
-IMAGE=gatedfix-verifier:1
+IMAGE=gatedfix-sec-v2:1
 ensure_docker() {
   if ! command -v docker >/dev/null; then
     echo "未找到 docker，请确认 Docker Desktop 已安装到 /Applications。" >&2
@@ -42,7 +45,7 @@ if [[ ${1:-} == --fetch ]]; then
   IN=$(mktemp -d)
   echo "本次下载到 $IN"
   for name in m1 m05; do
-    scp -o ForwardAgent=no "autodl:/root/autodl-fs/runs/func-sec-164-akvaQe/$name.json" "$IN/"
+    scp -o ForwardAgent=no "autodl:/root/autodl-fs/runs/$MODEL_TAG-$SPLIT/$name.json" "$IN/"
     if test -e "$OUT/$name.json"; then
       cmp "$IN/$name.json" "$OUT/$name.json"
     else
@@ -57,7 +60,10 @@ fi
 if ! "$VENV/bin/python" -c 'import pyarrow.parquet' 2>/dev/null; then
   "$VENV/bin/python" -m pip install pyarrow
 fi
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  docker build -t "$IMAGE" - < docker/func-sec.Dockerfile
+if ! docker image inspect gatedfix-verifier:1 >/dev/null 2>&1; then
+  docker build -t gatedfix-verifier:1 - < docker/func-sec.Dockerfile
 fi
-"$VENV/bin/python" scripts/eval_func_sec.py score --out "$OUT" --image "$IMAGE" "$@"
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  docker build -t "$IMAGE" - < docker/sec-v2.Dockerfile
+fi
+"$VENV/bin/python" scripts/eval_func_sec.py --split "$SPLIT" score --out "$OUT" --image "$IMAGE" "$@"

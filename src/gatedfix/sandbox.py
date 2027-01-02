@@ -113,6 +113,8 @@ class LightweightSandbox:
                 "PYTHONNOUSERSITE": "1",
                 "HOME": tmpdir,
                 "TMPDIR": tmpdir,
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
             }
 
             proc = subprocess.Popen(

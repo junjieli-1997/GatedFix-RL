@@ -4,16 +4,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CUDA_VISIBLE_DEVICES=0 USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
 ROOT=/root/autodl-fs
-OUT="$ROOT/runs/func-sec-164-akvaQe"
+SPLIT=${SPLIT:-validation}
+: "${M1_V2:?Set M1_V2 to the merged model directory}"
+OUT="$ROOT/runs/$(basename "$M1_V2")-$SPLIT"
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
 command -v curl >/dev/null
 command -v vllm >/dev/null
 test "$(findmnt -n -o FSTYPE -T "$ROOT")" = fuse.autofs || { echo "Check shared disk"; exit 1; }
 mkdir -p "$OUT"
-python scripts/eval_func_sec.py check
+python scripts/eval_func_sec.py --split "$SPLIT" check
 nvidia-smi
 python -c 'import torch; free,total=torch.cuda.mem_get_info(); assert free >= total*0.85, "Free the GPU before starting vLLM"'
-for path in "$ROOT/models/M1-akvaQe" "$ROOT/models/Qwen3.5-4B"; do
+for path in "$M1_V2" "$ROOT/models/Qwen3.5-4B"; do
   for name in config.json tokenizer.json preprocessor_config.json video_preprocessor_config.json; do
     test -s "$path/$name" || { echo "Missing $path/$name"; exit 1; }
   done
@@ -55,10 +57,10 @@ with socket.socket() as s:
     fi
     sleep 5
   done
-  python -u scripts/eval_func_sec.py infer --role "$role" --base-url "$url" --out "$OUT"
+  python -u scripts/eval_func_sec.py --split "$SPLIT" infer --role "$role" --base-url "$url" --out "$OUT"
   stop_server
 }
 
-run_model m1 "$ROOT/models/M1-akvaQe" M1
+run_model m1 "$M1_V2" M1-V2
 run_model m05 "$ROOT/models/Qwen3.5-4B" Qwen/Qwen3.5-4B
 echo "PAIR_READY $OUT"

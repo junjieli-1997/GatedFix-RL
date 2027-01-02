@@ -1,5 +1,7 @@
 # AutoDL 克隆实例后快速切换 SSH
 
+[双 Mac 与 AutoDL 协作](GIT_SYNC.md) · [Agent 工作约定](../AGENTS.md)
+
 [首次迁移、保存镜像和新实例挂载检查](./AUTODL_STORAGE.md)
 
 适用于本项目的 Mac 和 AutoDL，更新于 2026-12-31。旧实例 GPU 被占用时，优先在**同一地区**克隆。Mac 已有 `Host autodl`，保留这个别名，终端和 VS Code 都能继续用。
@@ -150,10 +152,10 @@ ssh -A autodl 'cd /root/autodl-fs/work/GatedFix-RL && git pull --ff-only origin 
 conda activate gatedfix
 cd /root/autodl-fs/work/GatedFix-RL
 python -m unittest discover -s tests -q
-python scripts/train_sft.py --check-data --data data/sft_pilot_502.jsonl
+python scripts/train_sft.py --check-data --data data/sft_v2_100.jsonl
 ```
 
-当前版本预期有 19 项测试、34 条轨迹和 170 个动作。按 [TODO 第 3 节](./TODO.md#3-检查-gatedfix-环境并补齐依赖) 核验 PEFT，再进行 3 步试训。可先用 `tmux new -s sft` 开启训练终端，重新激活 `gatedfix` 后运行命令。断线后在同一台运行中的实例上用 `tmux attach -t sft` 接回。更换 GPU 或环境后更新 [AutoDL 环境记录](./AUTODL_ENV.md)。
+预期 100 条轨迹、443 个动作。按 [训练手册](SFT_V2_100.md) 核对模型和环境。
 
 ## 6. 常见问题
 

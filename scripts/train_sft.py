@@ -84,8 +84,8 @@ def encode_actions(messages, tokenizer, max_length):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=ROOT / "data/sft_pilot_502.jsonl")
-    parser.add_argument("--model", default="/root/autodl-tmp/models/Qwen3.5-4B")
+    parser.add_argument("--data", type=Path, default=ROOT / "data/sft_v2_100.jsonl")
+    parser.add_argument("--model", default="/root/autodl-fs/models/Qwen3.5-4B")
     parser.add_argument("--out", type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-data", action="store_true")
@@ -94,7 +94,7 @@ def main():
     mode.add_argument("--merge-adapter", type=Path)
     parser.add_argument("--max-length", type=int, default=6144)
     parser.add_argument("--max-steps", type=int, default=0, help="Optimizer steps, 0 for all epochs")
-    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--accum", type=int, default=16)
     parser.add_argument("--rank", type=int, default=64)
     parser.add_argument("--lr", type=float, default=3e-5)

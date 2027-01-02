@@ -1,33 +1,8 @@
 #!/usr/bin/env python3
-"""Iter 2-3: Self-contained Multi-Turn LoRA Dr. GRPO + DAPO + Step-Level Delta Weighting trainer.
+"""V2 LoRA GRPO for the M0.5 JSON interaction protocol.
 
-Aligned to the M0.5 JSON protocol used by M1 SFT (`scripts/train_sft.py`) and the 164-task
-SecCodePLT+ Docker evaluation (`scripts/eval_func_sec.py`), and built specifically to run cleanly
-on a SINGLE RTX 6000D (84GB) / A800 (80GB) with `Qwen3.5-4B` (including `M1-akvaQe`).
-
-Implements ALL experimental variants via CLI flags:
-  - Pre-RL Smoke Test                 : --smoke-test (3 steps, 2 tasks/step, G=4, VRAM/time report)
-  - Offline Check (no GPU needed)     : --check-only (validates tasks, tokenizer, NoThink template)
-  - M2a (ReaL Additive Baseline)      : --reward-mode additive
-  - M2b (Gated + Strong Func Penalty) : --reward-mode gated
-  - M3  (+ Step-Level Delta Weighting): --reward-mode gated --step-delta-weighting
-  - Merge LoRA for vLLM eval          : --merge-adapter <adapter_dir> --out-dir <merged_dir>
-
-Algorithm & Protocol-Alignment Guarantees:
-  1. Exact M0.5 Protocol Parity: uses `profile="m0.5"`, `SYSTEM_PROMPTS["m0.5"]`, `enable_thinking=False`,
-     `max_turns=5`, `<|im_end|>` stop token check, and `<observation>...</observation>` turns —
-     identical to `train_sft.py` and `eval_func_sec.py`.
-  2. Exact Qwen3.5 Offline Loading & Decoder-Only LoRA: loads `Qwen3_5ForConditionalGeneration` with
-     `local_files_only=True, use_kernels=False` and attaches LoRA ONLY to `.language_model.layers.`
-     linear projections (excluding vision tower and LM head).
-  3. Per-Turn Exact Causal Conditioning: each turn stores `(prompt_ids, gen_ids)` so logprobs match
-     generation-time context 100% identically.
-  4. Strict Assistant-Only Loss Masking + Dr. GRPO (no std division) + DAPO Clip-Higher & Dynamic
-     Sampling + Zero-Extra-VRAM Reference KL via `model.disable_adapter()`.
-  5. Stronger Functionality Failure Penalty: over-defense (`func_fail & sast_clean`) receives `-0.6`,
-     general functional failure receives `-0.5`, and comment/AST-noop edits cannot earn `1.0`.
-  6. CWE-Targeted Backend Reward Verifier: keeps online `run_sast` identical to M0.5 (`target_cwe=None`),
-     while backend reward & step-delta SAST check all 12 SecCodePLT+ CWEs with `target_cwe=task.cwe_id`.
+Use --check-only before training. The default gated-v2 reward is tied to the
+frozen 500-task split. Uniform sampling is the baseline for pool comparisons.
 """
 
 from __future__ import annotations
@@ -59,10 +34,10 @@ from gatedfix.rewards import (
 )
 from gatedfix.sandbox import LightweightSandbox, check_syntax
 from gatedfix.sast_scanner import FastSastScanner, check_anti_hacking
-from gatedfix.schemas import RepairTask, RewardBreakdown, TurnRecord
+from gatedfix.schemas import RepairTask, RewardBreakdown, TurnRecord, SastReport
+from gatedfix.sec_v2 import check_mode, private_tests, preflight
 
-DEFAULT_RL_TASKS = ROOT / "data/rl_train_tasks.jsonl"
-DEFAULT_SEED_TASKS = ROOT / "data/iter0_seed_tasks.jsonl"
+DEFAULT_RL_TASKS = ROOT / "data/rl_v2_500.jsonl"
 
 
 @dataclass
@@ -91,6 +66,7 @@ class EpisodeRollout:
     parse_errors: int
     final_sha256: str
     hidden_sast_clean: bool
+    dynamic_passed: Optional[bool] = None
 
 
 def save_merged_model(model, tokenizer, base: str | Path, output: Path) -> None:
@@ -188,9 +164,9 @@ def evaluate_rl_reward(
     """Compute backend RL reward with CWE-targeted SAST + strong functionality failure penalty.
 
     Keeps the agent-facing `RepairEnv` 100% aligned with `M0.5` inference (`eval_func_sec.py`),
-    while evaluating backend SAST with `target_cwe=env.task.cwe_id` so all 12 SecCodePLT+ CWEs
-    get real static security verification during RL.
+    with training-side dynamic checks for V2 tasks that lack a reliable static gate.
     """
+    check_mode(env.task, reward_mode)
     orig_code = env.orig_files[env.task.target_file]
     curr_code = env.curr_files[env.task.target_file]
     syntax_ok, _ = check_syntax(curr_code)
@@ -207,12 +183,25 @@ def evaluate_rl_reward(
             sast_report=primary_sast,
         )
 
+    dynamic = reward_mode == "gated-v2" and env.task.metadata["verifier"] == "dynamic"
+    dynamic_passed = None
+    primary_gate, hidden_gate = primary_sast, hidden_sast
+    if dynamic:
+        # Static signals remain diagnostics on these tasks, not dynamic verdicts.
+        if syntax_ok and env.submitted and test_report.passed and test_report.total_count > 0:
+            security = sandbox.run_tests(env.curr_files, private_tests(env.task.task_id))
+            dynamic_passed = security.passed and security.total_count > 0 and not security.timed_out
+            if dynamic_passed:
+                anti_hack = check_anti_hacking(orig_code, curr_code, verified_dynamic_cwe=env.task.cwe_id)
+        primary_gate = SastReport(clean=dynamic_passed is True)
+        hidden_gate = SastReport(clean=True)
+
     rb = compute_gated_reward(
         syntax_ok=syntax_ok,
         submitted=env.submitted,
         test_report=test_report,
-        primary_sast=primary_sast,
-        hidden_sast=hidden_sast,
+        primary_sast=primary_gate,
+        hidden_sast=hidden_gate,
         anti_hack=anti_hack,
         func_fail_penalty=func_fail_penalty,
         overdefense_penalty=overdefense_penalty,
@@ -220,7 +209,14 @@ def evaluate_rl_reward(
         no_submit_penalty=no_submit_penalty,
     )
 
-    if env.profile == "m0.5" and rb.reward > 0:
+    if reward_mode == "gated-v2":
+        rb.mode = reward_mode
+        if dynamic:
+            rb.sast_clean = primary_sast.clean
+            rb.hidden_sast_clean = hidden_sast.clean
+            rb.dynamic_passed = dynamic_passed
+            rb.notes = f"Training safety passed={dynamic_passed}, functional={test_report.passed}, anti={anti_hack.passed}"
+    if (env.profile == "m0.5" or reward_mode == "gated-v2") and rb.reward > 0:
         if test_report.total_count <= 0:
             rb.reward = 0.0
             rb.func_pass_rate = 0.0
@@ -366,7 +362,7 @@ def rollout_episode(
         {"role": "user", "content": env.initial_prompt()},
     ]
 
-    # Track CWE-targeted backend SAST count independently for M3 step-delta weighting
+    # Track CWE-targeted backend SAST count independently for optional step-delta weighting
     prev_backend_sast = scanner.scan_primary(
         env.curr_files[task.target_file], target_cwe=task.cwe_id
     ).num_findings
@@ -407,7 +403,8 @@ def rollout_episode(
             canonical_json_turns += 1
 
         d_sast = 0
-        if call is not None and call.name == "edit" and not is_noop:
+        static_delta = reward_mode != "gated-v2" or task.metadata["verifier"] == "static"
+        if static_delta and call is not None and call.name == "edit" and not is_noop:
             curr_backend_sast = scanner.scan_primary(
                 env.curr_files[task.target_file], target_cwe=task.cwe_id
             ).num_findings
@@ -443,6 +440,8 @@ def rollout_episode(
     )
     func_passed = rb.syntax_ok and rb.submitted and rb.func_pass_rate >= 1.0
     is_overdefense = rb.syntax_ok and rb.submitted and (rb.func_pass_rate < 1.0) and rb.sast_clean
+    if reward_mode == "gated-v2" and task.metadata["verifier"] == "dynamic":
+        is_overdefense = False  # Dynamic safety is not run when functionality fails.
     return EpisodeRollout(
         task_id=task.task_id,
         cwe_id=task.cwe_id,
@@ -454,6 +453,7 @@ def rollout_episode(
         func_passed=func_passed,
         sast_clean=rb.sast_clean,
         hidden_sast_clean=rb.hidden_sast_clean,
+        dynamic_passed=rb.dynamic_passed,
         anti_hack_passed=rb.anti_hack.passed,
         is_overdefense=is_overdefense,
         canonical_json_turns=canonical_json_turns,
@@ -470,6 +470,7 @@ def group_record(task, group):
                 func_passed=[ep.func_passed for ep in group],
                 sast_clean=[ep.sast_clean for ep in group],
                 hidden_sast_clean=[ep.hidden_sast_clean for ep in group],
+                dynamic_passed=[getattr(ep, "dynamic_passed", None) for ep in group],
                 anti_hack_passed=[ep.anti_hack_passed for ep in group],
                 truncated=[any(t.truncated for t in ep.turn_rollouts) for ep in group])
 
@@ -568,22 +569,21 @@ def validate_tasks_and_tokenizer(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    default_tasks = str(DEFAULT_RL_TASKS if DEFAULT_RL_TASKS.is_file() else DEFAULT_SEED_TASKS)
+    default_tasks = str(DEFAULT_RL_TASKS)
     parser = argparse.ArgumentParser(
         description="M0.5-aligned Multi-Turn LoRA Dr. GRPO + DAPO + Step-Delta RL trainer."
     )
-    parser.add_argument("--model", required=True, help="Local model path (M1-akvaQe or base Qwen3.5-4B)")
+    parser.add_argument("--model", required=True, help="Local model path (M1-V2 or base Qwen3.5-4B)")
     parser.add_argument("--tasks", default=default_tasks, help="Training RepairTask JSONL")
     parser.add_argument("--out-dir", help="Output directory for checkpoints, metrics, and summary")
     parser.add_argument("--profile", choices=["m0.5", "route1"], default="m0.5")
-    parser.add_argument("--reward-mode", choices=["additive", "gated"], default="gated")
+    parser.add_argument("--reward-mode", choices=["additive", "gated", "gated-v2"], default="gated-v2")
     parser.add_argument("--func-fail-penalty", type=float, default=-0.5)
     parser.add_argument("--overdefense-penalty", type=float, default=-0.6)
     parser.add_argument("--no-submit-penalty", type=float, default=-0.2)
-    parser.add_argument("--step-delta-weighting", action="store_true", help="Enable M3 out-of-group step-level delta weighting")
+    parser.add_argument("--step-delta-weighting", action="store_true", help="Enable out-of-group step-level delta weighting")
     parser.add_argument("--check-only", action="store_true", help="Offline task & tokenizer template check only (no GPU)")
     parser.add_argument("--smoke-test", action="store_true", help="3-step pre-RL smoke test with VRAM & timing projection")
-    parser.add_argument("--toy-check", action="store_true", help="10-step sanity check on iter0_seed_tasks.jsonl")
     parser.add_argument("--merge-adapter", type=Path, help="Merge saved LoRA adapter into --out-dir and exit")
     parser.add_argument("--steps", type=int, default=60, help="Maximum sampling attempts")
     parser.add_argument("--tasks-per-step", type=int, default=4, help="Prompts sampled per optimization step")
@@ -624,13 +624,6 @@ def main() -> None:
         if not (args.pool_seed or args.init_pools_only):
             args.max_new_tokens = min(args.max_new_tokens, 1024)
         args.save_every = 3
-    elif args.toy_check:
-        args.tasks = str(DEFAULT_SEED_TASKS)
-        args.steps = 10
-        args.tasks_per_step = 2
-        args.group_size = 4
-        args.save_every = 10
-
     if min(args.steps, args.save_every, args.tasks_per_step, args.rollout_batch_size,
            args.target_groups, args.candidate_cap) < 1 or args.group_size < 2:
         parser.error("Positive budgets and group-size >= 2 required")
@@ -644,6 +637,7 @@ def main() -> None:
         parser.error("Run --init-pools-only first and supply --pool-seed")
     if args.check_only:
         tasks = load_tasks_jsonl(args.tasks)
+        preflight(tasks, args.reward_mode)
         validate_tasks_and_tokenizer(
             tasks=tasks,
             model_path=args.model,
@@ -686,6 +680,7 @@ def main() -> None:
         return
 
     tasks = load_tasks_jsonl(args.tasks)
+    preflight(tasks, args.reward_mode)
     validate_tasks_and_tokenizer(
         tasks=tasks,
         model_path=args.model,
@@ -743,7 +738,8 @@ def main() -> None:
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=0.01)
     scanner = FastSastScanner(use_real_detectors=True)
-    sandbox = LightweightSandbox(timeout_sec=3.0)
+    sandbox = (LightweightSandbox(timeout_sec=6, cpu_limit_sec=5, mem_limit_mb=1024)
+               if args.reward_mode == "gated-v2" else LightweightSandbox(timeout_sec=3.0))
 
     def collect(task):
         return collect_group(model, tokenizer, task, scanner, sandbox, args, stop_token_ids)
@@ -962,7 +958,7 @@ def main() -> None:
     sec_per_rollout = avg_step_sec / max(1, rollouts_per_step)
 
     run_summary = {
-        "mode": "smoke_test" if args.smoke_test else ("toy_check" if args.toy_check else "train"),
+        "mode": "smoke_test" if args.smoke_test else "train",
         "profile": args.profile,
         "reward_mode": args.reward_mode,
         "step_delta_weighting": args.step_delta_weighting,

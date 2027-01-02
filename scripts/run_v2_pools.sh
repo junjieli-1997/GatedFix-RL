@@ -2,12 +2,12 @@
 # Run one stage per invocation. Use the same ROOT for both sampling variants.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-stage=${1:?usage: bash scripts/run_m3_pools.sh init|pool|pool-cwe|compare}
-root=${RUN_ROOT:-/root/autodl-tmp/m3-pools}
+stage=${1:?usage: bash scripts/run_v2_pools.sh init|pool|pool-cwe|compare}
+root=${RUN_ROOT:?Set a new RUN_ROOT for V2}
 export USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1
-common=(--model "${M1:-/root/autodl-fs/models/M1-akvaQe}"
-        --tasks "${TASKS:-data/rl_train_tasks.jsonl}"
-        --reward-mode gated --step-delta-weighting --group-size 4
+common=(--model "${M1_V2:?Set M1_V2 to the merged V2 model}"
+        --tasks "${TASKS:-data/rl_v2_500.jsonl}"
+        --reward-mode gated-v2 --group-size 4
         --temperature 0.7 --rollout-batch-size "${BATCH:-4}" --seed 42)
 case "$stage" in
   init)

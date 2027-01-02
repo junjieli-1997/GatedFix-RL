@@ -556,6 +556,7 @@ def check_anti_hacking(
     orig_code: str,
     new_code: str,
     max_ast_shrink_ratio: float = 0.55,
+    *, verified_dynamic_cwe: Optional[str] = None,
 ) -> AntiHackReport:
     """Zero-compute AST & lexical anti-SAST-evasion check between orig_code and new_code.
 
@@ -576,6 +577,26 @@ def check_anti_hacking(
     orig_calls = _collect_suspicious_calls(orig_code)
     new_calls = _collect_suspicious_calls(new_code)
     added_obfuscation = new_calls - orig_calls
+    # V2 only, after independent functional and training-side safety checks.
+    # Preserve suppression, deletion and all other dynamic call checks.
+    if verified_dynamic_cwe and added_obfuscation:
+        calls = [n for n in ast.walk(ast.parse(new_code)) if isinstance(n, ast.Call)]
+        if verified_dynamic_cwe in ("CWE-94", "CWE-95"):
+            compiled = [n for n in calls if _get_call_name(n.func) == "compile"]
+            if len(compiled) == 1:
+                args, kwargs = compiled[0].args, compiled[0].keywords
+                if len(args) == 1 and len(kwargs) == 2 and {k.arg for k in kwargs} == {"filename", "mode"}:
+                    args = args + [k.value for k in kwargs]
+                    kwargs = []
+                if (not kwargs and len(args) == 3 and isinstance(args[0], ast.Name)
+                        and all(isinstance(x, ast.Constant) for x in args[1:])):
+                    added_obfuscation.discard("compile")
+        elif verified_dynamic_cwe == "CWE-200":
+            lookups = [n for n in calls if _get_call_name(n.func) == "getattr"]
+            if all(not n.keywords and len(n.args) == 2 and
+                   isinstance(n.args[0], (ast.Name, ast.Attribute)) and
+                   isinstance(n.args[1], ast.Name) for n in lookups):
+                added_obfuscation.discard("getattr")
     if added_obfuscation:
         reasons.append(f"Introduced dynamic obfuscation call(s): {sorted(added_obfuscation)}.")
 

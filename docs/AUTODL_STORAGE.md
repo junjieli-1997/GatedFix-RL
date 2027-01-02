@@ -88,7 +88,7 @@ du -sh /root/autodl-tmp/gatedfix-before-fs
   test -d "$SRC/work/GatedFix-RL/.git"
   test -s "$SRC/models/Qwen3.5-4B/config.json"
   test -s "$SRC/work/GatedFix-RL/scripts/train_sft.py"
-  test -s "$SRC/work/GatedFix-RL/data/sft_train.jsonl"
+  test -s "$SRC/work/GatedFix-RL/data/sft_v2_100.jsonl"
   ls -lh "$SRC/models/Qwen3.5-4B/"*.safetensors
   if test -e "$DST/work/GatedFix-RL" || test -e "$DST/models/Qwen3.5-4B"; then
     echo "已有同名项目或模型，停止自动复制。请先核对已有内容。"
@@ -142,7 +142,7 @@ du -sh /root/autodl-tmp/gatedfix-before-fs
   ls -lh /root/autodl-fs/models/Qwen3.5-4B/*.safetensors
   python -c 'import torch, peft, transformers; print(torch.__version__, peft.__version__, transformers.__version__)'
   USE_HUB_KERNELS=0 HF_HUB_OFFLINE=1 python scripts/train_sft.py --check-tokenizer \
-    --model /root/autodl-fs/models/Qwen3.5-4B --data data/sft_train.jsonl --max-length 6144
+    --model /root/autodl-fs/models/Qwen3.5-4B --data data/sft_v2_100.jsonl --max-length 6144
 )
 ```
 
@@ -150,7 +150,7 @@ du -sh /root/autodl-tmp/gatedfix-before-fs
 
 ## 5. 后续每次训练完成后
 
-写入 `/root/autodl-tmp` 的结果不会自动同步。训练成功后，在 AutoDL 终端执行以下命令，输入本次 `sft-m1-XXXXXX` 的完整目录。将 adapter、参数、日志和版本等一起备份到单独的新目录。合并模型在另一个目录中，不包含在这份备份内。
+写入 `/root/autodl-tmp` 的结果不会自动同步。训练成功后，在 AutoDL 终端执行以下命令，输入本次 `sft-v2-XXXXXX` 的完整目录。将 adapter、参数、日志和版本等一起备份到单独的新目录。合并模型在另一个目录中，不包含在这份备份内。
 
 ```bash
 (

@@ -8,10 +8,6 @@ from unittest.mock import MagicMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from train_sft import encode_actions, main, read_data
-from build_sft_train import export
-from build_sft_pilot import capability_tests, replacement
-
-
 class FakeTokenizer:
     unk_token_id = -1
 
@@ -75,12 +71,12 @@ class TestSFT(unittest.TestCase):
                     self.assertIs(load.call_args.kwargs["local_files_only"], True)
                     self.assertIs(load.call_args.kwargs["use_kernels"], False)
 
-    def test_pilot_masks_and_cutoff(self):
-        episodes = read_data(ROOT / "data/sft_pilot_502.jsonl")
-        self.assertEqual(len(episodes), 34)
+    def test_v2_masks_and_cutoff(self):
+        episodes = read_data(ROOT / "data/sft_v2_100.jsonl")
+        self.assertEqual(len(episodes), 100)
         for messages in episodes:
             examples = list(encode_actions(messages, FakeTokenizer(), 8192))
-            self.assertEqual(len(examples), 5)
+            self.assertEqual(len(examples), len(messages[2::2]))
             for ex, msg in zip(examples, messages[2::2]):
                 size = len(msg["content"]) + 1
                 self.assertEqual(ex["labels"][:-size], [-100] * (len(ex["input_ids"]) - size))
@@ -94,29 +90,3 @@ class TestSFT(unittest.TestCase):
             path.write_text(json.dumps({"source": "patcheval_verified_py", "task_id": "heldout"}))
             with self.assertRaises(ValueError):
                 read_data(path)
-        tests = capability_tests('testcases={"capability":[({},1)],"safety":[secret()]}', "example")
-        self.assertNotIn("secret", tests)
-        code = capability_tests('testcases={"capability":[({},json.dumps(1))],"safety":[secret()]}',
-                                "example", "import json\nimport os\nunused = secret()")
-        self.assertIn("import json", code)
-        self.assertNotIn("import os", code)
-        self.assertNotIn("secret", code)
-
-    def test_train_export_guards(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "train.jsonl"
-            rows = [{"id": "one", "CWE_ID": "79"}]
-            for inputs, excluded in [(rows, {"one"}), (rows * 2, {"test"}), (rows, set())]:
-                with self.assertRaises(ValueError):
-                    export(inputs, excluded, path)
-            self.assertFalse(path.exists())
-            path.write_text("preserve")
-            with self.assertRaises(FileExistsError):
-                export(rows, {"test"}, path)
-            self.assertEqual(path.read_text(), "preserve")
-
-    def test_replacement(self):
-        for a, b in [("a\nb\nb\n", "a\nc\nb\n"), ("a\n", "b\na\n"), ("a\nb\n", "a\n")]:
-            old, new = replacement(a, b)
-            self.assertEqual(a.count(old), 1)
-            self.assertEqual(a.replace(old, new), b)

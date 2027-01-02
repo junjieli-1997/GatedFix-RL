@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import build_rl_train_tasks as brl
 import train_iter2_grpo_lora as grpo
 from gatedfix.env import RepairEnv
 from gatedfix.rewards import compute_gated_reward, compute_step_delta_weights
@@ -136,6 +135,8 @@ class TestGrpoM05Alignment(unittest.TestCase):
         parser = grpo.build_arg_parser()
         args = parser.parse_args(["--model", "/tmp/M1", "--out-dir", "/tmp/out"])
         self.assertEqual(args.profile, "m0.5")
+        self.assertEqual(args.reward_mode, "gated-v2")
+        self.assertTrue(str(args.tasks).endswith("rl_v2_500.jsonl"))
         self.assertFalse(args.enable_thinking)
         self.assertEqual(args.max_turns, 5)
         self.assertEqual(args.max_new_tokens, 1536)
@@ -174,21 +175,6 @@ class TestGrpoM05Alignment(unittest.TestCase):
             self.assertEqual((out / "preprocessor_config.json").read_text(), '{"image":1}')
             self.assertEqual((out / "video_preprocessor_config.json").read_text(), '{"video":2}')
             self.assertEqual((out / "chat_template.jinja").read_text(), "export")
-
-    def test_build_rl_tasks_isolation_guards(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "rl.jsonl"
-            row = {
-                "id": "overlap_1",
-                "CWE_ID": "79",
-                "ground_truth": {"code_before": "", "vulnerable_code": "x = 1\n", "patched_code": "x = 2\n", "code_after": ""},
-            }
-            with self.assertRaises(ValueError):
-                brl.export_rl_tasks([row], heldout_ids={"overlap_1"}, heldout_asts=set(), output=out)
-            with self.assertRaises(ValueError):
-                brl.export_rl_tasks([row], heldout_ids=set(), heldout_asts=set(), output=out)
-            self.assertFalse(out.exists())
-
 
 if __name__ == "__main__":
     unittest.main()

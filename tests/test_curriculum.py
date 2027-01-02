@@ -131,7 +131,7 @@ class TestRollouts(unittest.TestCase):
                                    [ep(1), ep(1)], [ep(1), ep(1)],
                                    [ep(1), ep(1)], [ep(1), ep(1)], [ep(1), ep(0)]])):
             root = Path(folder)
-            args = ["grpo", "--model", "M1", "--group-size", "2", "--tasks", __file__]
+            args = ["grpo", "--reward-mode", "gated", "--model", "M1", "--group-size", "2", "--tasks", __file__]
             with patch.object(sys, "argv", args + ["--init-pools-only", "--out-dir", str(root / "init")]):
                 trainer.main()
             out = root / "run"
@@ -150,7 +150,7 @@ class TestRollouts(unittest.TestCase):
             self.assertEqual([r["did_update"] for r in rows], [False, True])
 
     def test_two_live_envs_on_training_task(self):
-        t = trainer.load_tasks_jsonl(str(trainer.DEFAULT_RL_TASKS))[0]
+        t = next(t for t in trainer.load_tasks_jsonl(str(trainer.DEFAULT_RL_TASKS)) if t.metadata["verifier"] == "static")
         tokenizer = MagicMock()
         tokenizer.apply_chat_template.return_value = "prompt</think>"
         tokenizer.encode.return_value = [1]
@@ -158,9 +158,9 @@ class TestRollouts(unittest.TestCase):
             '{"name":"submit"}' if ids == [2] else '{"name":"run_sast"}')
         scanner = trainer.FastSastScanner(use_real_detectors=False)
         sandbox = MagicMock()
-        sandbox.run_tests.return_value = NS(pass_rate=1., total_count=1, passed=True)
+        sandbox.run_tests.return_value = NS(pass_rate=1., total_count=1, passed=True, timed_out=False)
         episodes = [trainer.rollout_episode(tokenizer, t, scanner, sandbox, "m0.5",
-                                            "gated", 2, 32, 1024, False, [0]) for _ in range(2)]
+                                            "gated-v2", 2, 32, 1024, False, [0]) for _ in range(2)]
         generate = MagicMock(side_effect=[[[2], [3]], [[3]]])
         a, b = trainer.drive_episodes(episodes, generate)
         self.assertEqual((a.submitted, b.submitted), (True, False))

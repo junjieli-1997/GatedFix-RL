@@ -5,9 +5,9 @@ from pathlib import Path
 from eval_func_sec import MODELS, checkpoint, dataset, experiment, public_task, replay
 
 
-def check(folder):
-    rows = dataset()
-    config = experiment(rows)
+def check(folder,split):
+    rows = dataset(split)
+    config = experiment(rows,split)
     ids = [str(row["id"]) for row in rows]
     for role, model in MODELS.items():
         path = folder / (role + ".json")
@@ -20,6 +20,7 @@ def check(folder):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("folder", type=Path, nargs="?",
-                        default=Path("/root/autodl-fs/runs/func-sec-164-akvaQe"))
-    check(parser.parse_args().folder)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--split", choices=("validation","test"), default="validation")
+    args = parser.parse_args()
+    check(args.folder,args.split)
